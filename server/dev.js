@@ -1,14 +1,14 @@
 import { spawn } from 'node:child_process';
+import path from 'node:path';
 
-const isWin = process.platform === 'win32';
-const npmCmd = isWin ? 'npm.cmd' : 'npm';
+const viteBin = path.join(process.cwd(), 'node_modules', 'vite', 'bin', 'vite.js');
 
 const server = spawn(process.execPath, ['--watch', 'server/index.js'], {
   stdio: 'inherit',
   env: process.env,
 });
 
-const client = spawn(npmCmd, ['run', 'dev:client'], {
+const client = spawn(process.execPath, [viteBin], {
   stdio: 'inherit',
   env: process.env,
 });

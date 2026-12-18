@@ -14,7 +14,7 @@ import {
 } from 'lucide-react';
 import { apiFetch } from '../api';
 
-export default function SyncSheetsTab({ onRefreshAll }) {
+export default function SyncSheetsTab({ onRefreshAll, currentUser }) {
   const [syncData, setSyncData] = useState(null);
   const [tabs, setTabs] = useState([]);
   const [selectedTabId, setSelectedTabId] = useState(null);
@@ -89,9 +89,22 @@ export default function SyncSheetsTab({ onRefreshAll }) {
         onRefreshAll();
       } catch (err) {
         setStatusMsg(`Lỗi upload: ${err.message}`);
+      } finally {
+        e.target.value = '';
       }
     };
     reader.readAsDataURL(file);
+  }
+
+  async function handleRegenerateKey() {
+    if (!confirm('Tạo lại Webhook API Key mới? Key cũ sẽ ngừng hoạt động ngay lập tức.')) return;
+    try {
+      const res = await apiFetch('/api/sync/regenerate-key', { method: 'POST' });
+      setSyncData((prev) => (prev ? { ...prev, webhookKey: res.webhookKey } : prev));
+      setStatusMsg('Đã tạo mới Webhook API Key.');
+    } catch (err) {
+      setStatusMsg(`Lỗi: ${err.message}`);
+    }
   }
 
   async function handleAddSource(e) {
@@ -260,13 +273,25 @@ export default function SyncSheetsTab({ onRefreshAll }) {
                 <span className="text-slate-400">Header x-api-key: </span>
                 <code className="text-emerald-300">{syncData?.webhookKey || '...'}</code>
               </div>
-              <button
-                onClick={copyWebhook}
-                className="px-2.5 py-1 rounded-lg bg-white/5 hover:bg-white/10 text-slate-200 inline-flex items-center gap-1 shrink-0 cursor-pointer"
-              >
-                {copied ? <Check className="w-3.5 h-3.5 text-emerald-400" /> : <Copy className="w-3.5 h-3.5" />}
-                {copied ? 'Đã chép' : 'Copy Key'}
-              </button>
+              <div className="flex items-center gap-1.5 shrink-0">
+                <button
+                  onClick={copyWebhook}
+                  className="px-2.5 py-1 rounded-lg bg-white/5 hover:bg-white/10 text-slate-200 inline-flex items-center gap-1 cursor-pointer"
+                >
+                  {copied ? <Check className="w-3.5 h-3.5 text-emerald-400" /> : <Copy className="w-3.5 h-3.5" />}
+                  {copied ? 'Đã chép' : 'Copy Key'}
+                </button>
+                {currentUser?.role === 'admin' && (
+                  <button
+                    onClick={handleRegenerateKey}
+                    className="px-2.5 py-1 rounded-lg bg-white/5 hover:bg-white/10 text-amber-300 inline-flex items-center gap-1 cursor-pointer"
+                    title="Tạo lại key mới"
+                  >
+                    <RefreshCw className="w-3.5 h-3.5" />
+                    Đổi Key
+                  </button>
+                )}
+              </div>
             </div>
           </div>
           <pre className="bg-[#0b0d12] border border-white/10 rounded-xl p-3 text-[11px] text-slate-300 overflow-x-auto">

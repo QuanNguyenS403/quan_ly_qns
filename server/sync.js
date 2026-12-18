@@ -15,15 +15,18 @@ function normalizeCell(val) {
 function formatExcelDate(val) {
   if (val === null || val === undefined || val === '') return null;
   if (val instanceof Date) {
-    const y = val.getFullYear();
-    const m = String(val.getMonth() + 1).padStart(2, '0');
-    const d = String(val.getDate()).padStart(2, '0');
+    // Round to nearest minute to avoid SheetJS LMT 30s drift
+    const rounded = new Date(Math.round(val.getTime() / 60000) * 60000);
+    const y = rounded.getFullYear();
+    const m = String(rounded.getMonth() + 1).padStart(2, '0');
+    const d = String(rounded.getDate()).padStart(2, '0');
     return `${y}-${m}-${d}`;
   }
   if (typeof val === 'number') {
-    const parsed = XLSX.SSF.parse_date_code(val);
-    if (parsed) {
-      return `${parsed.y}-${String(parsed.m).padStart(2, '0')}-${String(parsed.d).padStart(2, '0')}`;
+    const utcMs = (Math.floor(val) - 25569) * 86400000;
+    const d = new Date(utcMs);
+    if (!Number.isNaN(d.getTime())) {
+      return d.toISOString().slice(0, 10);
     }
   }
   return String(val).trim();
@@ -32,10 +35,11 @@ function formatExcelDate(val) {
 function formatExcelTime(val) {
   if (val === null || val === undefined || val === '') return null;
   if (val instanceof Date) {
-    return `${String(val.getHours()).padStart(2, '0')}:${String(val.getMinutes()).padStart(2, '0')}`;
+    const rounded = new Date(Math.round(val.getTime() / 60000) * 60000);
+    return `${String(rounded.getHours()).padStart(2, '0')}:${String(rounded.getMinutes()).padStart(2, '0')}`;
   }
   if (typeof val === 'number') {
-    const totalMinutes = Math.round(val * 24 * 60);
+    const totalMinutes = Math.round((val % 1) * 24 * 60);
     const h = Math.floor(totalMinutes / 60) % 24;
     const m = totalMinutes % 60;
     return `${String(h).padStart(2, '0')}:${String(m).padStart(2, '0')}`;
@@ -46,8 +50,17 @@ function formatExcelTime(val) {
 function toNumber(val, fallback = 0) {
   if (val === null || val === undefined || val === '') return fallback;
   if (typeof val === 'number') return Number.isFinite(val) ? val : fallback;
-  const cleaned = String(val).replace(/[^\d.-]/g, '');
-  const n = Number(cleaned);
+  let str = String(val).trim().replace(/[^\d.,-]/g, '');
+  if (!str) return fallback;
+  // Handle Vietnamese thousands separator with dots (e.g. "698.000" or "1.200.000")
+  if (/^-?\d{1,3}(\.\d{3})+$/.test(str)) {
+    str = str.replace(/\./g, '');
+  } else if (/^-?\d{1,3}(,\d{3})+(\.\d+)?$/.test(str)) {
+    str = str.replace(/,/g, '');
+  } else {
+    str = str.replace(/,/g, '');
+  }
+  const n = Number(str);
   return Number.isFinite(n) ? n : fallback;
 }
 
@@ -125,7 +138,15 @@ export function rebuildCustomersFromOrders(db) {
 }
 
 export function ingestWorkbookBuffer(db, spreadsheetId, buffer) {
-  const wb = XLSX.read(buffer, { type: 'buffer', cellDates: true });
+  const wb = XLSX.read(buffer, { type: 'buffer', cellDates: false });
+  const tabs = wb.SheetNames.map((sheetName) => ({
+    sheetName,
+    aoa: XLSX.utils.sheet_to_json(wb.Sheets[sheetName], { header: 1, raw: true, defval: null }),
+  }));
+  return ingestTabsAoa(db, spreadsheetId, tabs);
+}
+
+export function ingestTabsAoa(db, spreadsheetId, tabs) {
   let totalRowsAffected = 0;
   const tabSummaries = [];
 
@@ -216,15 +237,17 @@ export function ingestWorkbookBuffer(db, spreadsheetId, buffer) {
       line_total = excluded.line_total
   `);
 
-  for (const sheetName of wb.SheetNames) {
-    const ws = wb.Sheets[sheetName];
-    const aoa = XLSX.utils.sheet_to_json(ws, { header: 1, raw: true, defval: null });
+  for (const { sheetName, aoa } of tabs) {
     if (!aoa || aoa.length === 0) continue;
 
-    const rawHeaders = aoa[0].map((h, i) => (h !== null && h !== undefined && String(h).trim() !== '' ? String(h).trim() : `Col_${i + 1}`));
+    // Find first non-empty row as header row
+    const headerRowIdx = aoa.findIndex((row) => Array.isArray(row) && row.some((v) => v !== null && v !== undefined && String(v).trim() !== ''));
+    if (headerRowIdx === -1) continue;
+
+    const rawHeaders = aoa[headerRowIdx].map((h, i) => (h !== null && h !== undefined && String(h).trim() !== '' ? String(h).trim() : `Col_${i + 1}`));
     const nonEmptyRows = [];
 
-    for (let r = 1; r < aoa.length; r++) {
+    for (let r = headerRowIdx + 1; r < aoa.length; r++) {
       const row = aoa[r];
       if (!row || !row.some((v) => v !== null && v !== undefined && String(v).trim() !== '')) {
         continue;
@@ -351,6 +374,40 @@ export async function syncGoogleSheetSource(db, source) {
     });
 
     if (!res.ok) {
+      // Optional fallback to Google Sheets API v4 if GOOGLE_SHEETS_API_KEY is configured
+      const apiKey = process.env.GOOGLE_SHEETS_API_KEY;
+      if ((res.status === 401 || res.status === 403) && apiKey) {
+        const apiUrl = `https://sheets.googleapis.com/v4/spreadsheets/${source.spreadsheet_id}?includeGridData=true&key=${encodeURIComponent(apiKey)}`;
+        const apiRes = await fetch(apiUrl, { headers: { 'User-Agent': 'QNS-Dashboard-Sync/1.0' } });
+        if (apiRes.ok) {
+          const json = await apiRes.json();
+          const tabs = (json.sheets || []).map((s) => {
+            const grid = s.data?.[0]?.rowData || [];
+            const aoa = grid.map((r) => (r.values || []).map((c) => c.effectiveValue?.numberValue ?? c.effectiveValue?.stringValue ?? c.formattedValue ?? null));
+            return { sheetName: s.properties?.title || 'Sheet', aoa };
+          });
+          const { totalRowsAffected, tabSummaries } = ingestTabsAoa(db, source.spreadsheet_id, tabs);
+          const summaryText = tabSummaries.map((t) => `${t.sheetName} (${t.rows} dòng)`).join(', ');
+          db.prepare(`
+            UPDATE sheet_sources
+            SET last_synced_at = datetime('now'), last_status = 'success', last_message = ?, row_count = ?
+            WHERE spreadsheet_id = ?
+          `).run(`Đã đồng bộ (API v4): ${summaryText}`, totalRowsAffected, source.spreadsheet_id);
+          db.prepare(`
+            INSERT INTO sync_logs (source_type, target, status, details, records_affected)
+            VALUES ('google_sheets_api', ?, 'success', ?, ?)
+          `).run(source.spreadsheet_id, summaryText, totalRowsAffected);
+          return {
+            ok: true,
+            spreadsheetId: source.spreadsheet_id,
+            status: 'success',
+            message: summaryText,
+            recordsAffected: totalRowsAffected,
+            tabs: tabSummaries,
+          };
+        }
+      }
+
       const statusLabel = res.status === 401 || res.status === 403 ? 'unauthorized' : 'error';
       const msg =
         res.status === 401 || res.status === 403

@@ -230,9 +230,11 @@ export function createApp(db) {
 
     const topProducts = db
       .prepare(
-        `SELECT product_name, SUM(quantity) AS total_qty, SUM(line_total) AS total_sales
-         FROM order_items
-         GROUP BY product_name
+        `SELECT oi.product_name, SUM(oi.quantity) AS total_qty, SUM(oi.line_total) AS total_sales
+         FROM order_items oi
+         LEFT JOIN orders o ON o.order_code = oi.order_code
+         WHERE COALESCE(o.order_status, '') != 'CANCELLED'
+         GROUP BY oi.product_name
          ORDER BY total_sales DESC
          LIMIT 6`
       )
@@ -285,7 +287,17 @@ export function createApp(db) {
   app.post('/api/products', requireAuth, (req, res) => {
     const p = req.body || {};
     if (!p.name) return res.status(400).json({ error: 'Thiếu tên sản phẩm' });
-    const id = p.id || p.slug || p.name.toLowerCase().replace(/[^a-z0-9]+/g, '-');
+    const id =
+      p.id ||
+      p.slug ||
+      String(p.name)
+        .normalize('NFD')
+        .replace(/[\u0300-\u036f]/g, '')
+        .replace(/[đĐ]/g, 'd')
+        .toLowerCase()
+        .replace(/[^a-z0-9]+/g, '-')
+        .replace(/^-|-$/g, '') ||
+      `sp-${Date.now()}`;
     const slug = p.slug || id;
     db.prepare(`
       INSERT INTO products (
@@ -443,13 +455,16 @@ export function createApp(db) {
   });
 
   app.patch('/api/customers/:id', requireAuth, (req, res) => {
+    const id = Number(req.params.id);
+    const existing = db.prepare('SELECT * FROM customers WHERE id = ?').get(id);
+    if (!existing) return res.status(404).json({ error: 'Không tìm thấy khách hàng' });
     const { tags, notes } = req.body || {};
     db.prepare("UPDATE customers SET tags = COALESCE(?, tags), notes = COALESCE(?, notes), updated_at = datetime('now') WHERE id = ?").run(
       tags ?? null,
       notes ?? null,
-      Number(req.params.id)
+      id
     );
-    res.json({ customer: db.prepare('SELECT * FROM customers WHERE id = ?').get(Number(req.params.id)) });
+    res.json({ customer: db.prepare('SELECT * FROM customers WHERE id = ?').get(id) });
   });
 
   // --- NOTES & SETUP CHECKLIST ---
@@ -555,6 +570,12 @@ export function createApp(db) {
       ON CONFLICT(spreadsheet_id) DO UPDATE SET name = excluded.name
     `).run(spreadsheetId, name || `Google Sheet (${spreadsheetId.slice(0, 8)}...)`, url);
     res.status(201).json({ sources: db.prepare('SELECT * FROM sheet_sources ORDER BY id ASC').all() });
+  });
+
+  app.delete('/api/sheets/sources/:spreadsheetId', requireAuth, requireAdmin, (req, res) => {
+    db.prepare('DELETE FROM sheet_sources WHERE spreadsheet_id = ?').run(req.params.spreadsheetId);
+    db.prepare('DELETE FROM dynamic_sheet_tabs WHERE spreadsheet_id = ?').run(req.params.spreadsheetId);
+    res.json({ ok: true });
   });
 
   // --- SYNC CENTER ---

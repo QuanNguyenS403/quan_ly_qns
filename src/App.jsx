@@ -249,7 +249,7 @@ export default function App() {
           {activeTab === 'products' && <ProductsTab products={products} onRefresh={loadAllData} />}
           {activeTab === 'customers' && <CustomersTab customers={customers} onRefresh={loadAllData} />}
           {activeTab === 'notes' && <NotesTab notes={notes} onRefresh={loadAllData} />}
-          {activeTab === 'sync' && <SyncSheetsTab onRefreshAll={loadAllData} />}
+          {activeTab === 'sync' && <SyncSheetsTab onRefreshAll={loadAllData} currentUser={user} />}
           {activeTab === 'settings' && <SettingsTab currentUser={user} />}
         </main>
       </div>

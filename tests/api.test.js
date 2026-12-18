@@ -236,6 +236,96 @@ test('RBAC prevents staff from managing users and supports order/note updates', 
     });
     assert.equal(patchNote.status, 200);
     assert.equal(patchNote.data.note.status, 'done');
+
+    // Staff cannot regenerate webhook key
+    const staffRegen = await req(baseUrl, '/api/sync/regenerate-key', { method: 'POST', cookie: staffCookie });
+    assert.equal(staffRegen.status, 403);
+  } finally {
+    server.close();
+  }
+});
+
+test('Regression: Vietnamese prices, Excel serial dates, cancelled order items exclusion, slug NFD, customer 404, and key rotation', async () => {
+  const { db, server, baseUrl } = await startTestServer();
+  try {
+    const wb = XLSX.utils.book_new();
+    const wsProd = XLSX.utils.aoa_to_sheet([
+      ['Mã SP', 'Tên Bộ Pyjama', 'Giá Bán (VNĐ)', 'Tổng Tồn Kho', 'Link Chi Tiết Website'],
+      ['p1', 'SET LỤA', '1.200.000 đ', '50', 'https://quannguyens.com/san-pham/set-lua'],
+    ]);
+    // Excel serial 46362 = 2026-12-06
+    const wsOrd = XLSX.utils.aoa_to_sheet([
+      ['Mã Đơn', 'Ngày Đặt', 'Tên Khách', 'Số Điện Thoại', 'Tổng Cộng', 'Trạng Thái ĐH', 'Trạng Thái TT'],
+      ['QNS-OK', 46362, 'Khách B', '0900000001', '698.000', 'CONFIRMED', 'PAID'],
+      ['QNS-CANC', 46362, 'Khách C', '0900000002', '989.000', 'CANCELLED', 'UNPAID'],
+    ]);
+    const wsItems = XLSX.utils.aoa_to_sheet([
+      ['Mã Đơn', 'Ngày Đặt', 'Tên Khách', 'Tên Sản Phẩm', 'Màu Sắc', 'Size', 'Số Lượng', 'Đơn Giá', 'Thành Tiền'],
+      ['QNS-OK', 46362, 'Khách B', 'FELIZ SET', 'Đỏ', 'S', 1, '698.000', '698.000'],
+      ['QNS-CANC', 46362, 'Khách C', 'BLANCA SET', 'Trắng', 'M', 2, '989.000', '1.978.000'],
+    ]);
+
+    XLSX.utils.book_append_sheet(wb, wsProd, 'Chi Tiết SP Pyjama');
+    XLSX.utils.book_append_sheet(wb, wsOrd, 'Đơn Hàng');
+    XLSX.utils.book_append_sheet(wb, wsItems, 'Chi Tiết SP');
+    const buf = XLSX.write(wb, { type: 'buffer', bookType: 'xlsx' });
+    ingestWorkbookBuffer(db, 'test-sheet-reg', buf);
+
+    const login = await req(baseUrl, '/api/auth/login', {
+      method: 'POST',
+      body: { email: 'admin@quannguyens.com', password: process.env.ADMIN_PASSWORD || 'QnsAdmin@2026' },
+    });
+    const cookie = login.setCookie.split(';')[0];
+
+    const prods = await req(baseUrl, '/api/products', { cookie });
+    assert.equal(prods.data.products[0].price, 1200000);
+
+    const ords = await req(baseUrl, '/api/orders', { cookie });
+    const okOrder = ords.data.orders.find((o) => o.order_code === 'QNS-OK');
+    assert.equal(okOrder.order_date, '2026-12-06');
+    assert.equal(okOrder.total_amount, 698000);
+
+    // topProducts must exclude QNS-CANC (BLANCA SET)
+    const sum = await req(baseUrl, '/api/dashboard/summary', { cookie });
+    assert.equal(sum.data.topProducts.length, 1);
+    assert.equal(sum.data.topProducts[0].product_name, 'FELIZ SET');
+
+    // Vietnamese product slug generation
+    const createdProd = await req(baseUrl, '/api/products', {
+      method: 'POST',
+      cookie,
+      body: { name: 'Bộ Ngủ Lụa Đỏ', price: 550000 },
+    });
+    assert.equal(createdProd.status, 201);
+    assert.equal(createdProd.data.product.id, 'bo-ngu-lua-do');
+
+    // Customer 404 on nonexistent id
+    const missingCust = await req(baseUrl, '/api/customers/999999', {
+      method: 'PATCH',
+      cookie,
+      body: { tags: 'VIP' },
+    });
+    assert.equal(missingCust.status, 404);
+
+    // Regenerate webhook key invalidates old key
+    const oldKey = db.prepare("SELECT value FROM app_settings WHERE key = 'webhook_api_key'").get().value;
+    const regen = await req(baseUrl, '/api/sync/regenerate-key', { method: 'POST', cookie });
+    assert.equal(regen.status, 200);
+    assert.notEqual(regen.data.webhookKey, oldKey);
+
+    const oldPush = await req(baseUrl, '/api/sync/webhook', {
+      method: 'POST',
+      headers: { 'x-api-key': oldKey },
+      body: { type: 'note', data: { title: 'Should fail' } },
+    });
+    assert.equal(oldPush.status, 401);
+
+    const newPush = await req(baseUrl, '/api/sync/webhook', {
+      method: 'POST',
+      headers: { 'x-api-key': regen.data.webhookKey },
+      body: { type: 'note', data: { title: 'Should pass' } },
+    });
+    assert.equal(newPush.status, 200);
   } finally {
     server.close();
   }
