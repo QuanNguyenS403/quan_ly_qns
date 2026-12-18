@@ -47,6 +47,16 @@ function formatExcelTime(val) {
   return String(val).trim();
 }
 
+function formatExcelDateTime(val) {
+  if (val === null || val === undefined || val === '') return null;
+  if (typeof val === 'number' && val > 25569) {
+    const datePart = formatExcelDate(val);
+    const timePart = formatExcelTime(val);
+    return timePart ? `${datePart} ${timePart}` : datePart;
+  }
+  return normalizeCell(val);
+}
+
 function toNumber(val, fallback = 0) {
   if (val === null || val === undefined || val === '') return fallback;
   if (typeof val === 'number') return Number.isFinite(val) ? val : fallback;
@@ -244,7 +254,23 @@ export function ingestTabsAoa(db, spreadsheetId, tabs) {
     const headerRowIdx = aoa.findIndex((row) => Array.isArray(row) && row.some((v) => v !== null && v !== undefined && String(v).trim() !== ''));
     if (headerRowIdx === -1) continue;
 
-    const rawHeaders = aoa[headerRowIdx].map((h, i) => (h !== null && h !== undefined && String(h).trim() !== '' ? String(h).trim() : `Col_${i + 1}`));
+    // Determine max column count across all non-empty rows so multi-section sheets (e.g. telegram_bot_2) never drop trailing columns
+    let maxCols = aoa[headerRowIdx].length;
+    for (let r = headerRowIdx + 1; r < aoa.length; r++) {
+      const row = aoa[r];
+      if (!row) continue;
+      for (let c = row.length - 1; c >= maxCols; c--) {
+        if (row[c] !== null && row[c] !== undefined && String(row[c]).trim() !== '') {
+          maxCols = c + 1;
+          break;
+        }
+      }
+    }
+
+    const rawHeaders = Array.from({ length: maxCols }, (_, i) => {
+      const h = aoa[headerRowIdx][i];
+      return h !== null && h !== undefined && String(h).trim() !== '' ? String(h).trim() : `Col_${i + 1}`;
+    });
     const nonEmptyRows = [];
 
     for (let r = headerRowIdx + 1; r < aoa.length; r++) {
@@ -255,9 +281,12 @@ export function ingestTabsAoa(db, spreadsheetId, tabs) {
       const obj = {};
       rawHeaders.forEach((h, idx) => {
         const val = row[idx];
-        if (h.toLowerCase().includes('ngày')) {
+        const lower = h.toLowerCase();
+        if (lower.includes('dấu thời gian') || lower.includes('timestamp')) {
+          obj[h] = formatExcelDateTime(val);
+        } else if (lower.includes('ngày')) {
           obj[h] = formatExcelDate(val);
-        } else if (h.toLowerCase().includes('giờ')) {
+        } else if (lower.includes('giờ')) {
           obj[h] = formatExcelTime(val);
         } else {
           obj[h] = normalizeCell(val);
@@ -362,7 +391,320 @@ export function ingestTabsAoa(db, spreadsheetId, tabs) {
     }
   }
 
+  syncSheet1NotesIfPresent(db, tabs);
   return { totalRowsAffected, tabSummaries };
+}
+
+function syncSheet1NotesIfPresent(db, tabs) {
+  const sheetNames = new Set(tabs.map((t) => t.sheetName));
+  const isSheet1 =
+    sheetNames.has('Kế Toán') ||
+    sheetNames.has('telegram_bot_2') ||
+    sheetNames.has('KOL') ||
+    sheetNames.has('Homestay');
+
+  if (!isSheet1) return;
+
+  // Mark the initial Sheet 1 setup todo note as done
+  db.prepare(`
+    UPDATE notes_items
+    SET status = 'done',
+        content = 'Đã cấp quyền và đồng bộ thành công toàn bộ 9 tab từ Sheet 1 (Kế Toán, telegram_bot_2, KOL, KOC, Mẫu Lookbook, Marketing, Homestay, Trả Job, Form đăng ký mẫu).',
+        updated_at = datetime('now')
+    WHERE source = 'system_seed' AND title LIKE '%Google Sheet 1%'
+  `).run();
+
+  // Refresh sheet1_sync notes idempotently
+  db.prepare("DELETE FROM notes_items WHERE source = 'sheet1_sync'").run();
+
+  const insertNote = db.prepare(`
+    INSERT INTO notes_items (category, title, content, status, priority, tags, source)
+    VALUES (?, ?, ?, ?, ?, ?, 'sheet1_sync')
+  `);
+
+  const storedTabs = db
+    .prepare('SELECT sheet_name, headers_json, rows_json, row_count FROM dynamic_sheet_tabs')
+    .all();
+  const byName = new Map(storedTabs.map((t) => [t.sheet_name, { ...t, headers: JSON.parse(t.headers_json || '[]'), rows: JSON.parse(t.rows_json || '[]') }]));
+
+  const keToan = byName.get('Kế Toán');
+  if (keToan && keToan.rows.length > 0) {
+    const settlement = keToan.rows.find((r) => r['TẤT TOÁN'])?.['TẤT TOÁN'] || 'N/A';
+    const unitCosts = keToan.rows
+      .filter((r) => r['Sản Phẩm (Pyjama)'])
+      .map((r) => `• ${r['Sản Phẩm (Pyjama)']}: ${r['Số Lượng']} bộ × ${r['Đơn Giá']} = ${r['Tổng']}`)
+      .join('\n');
+    insertNote.run(
+      'operations',
+      `Kế Toán & Giá Vốn Sản Xuất (Tất toán: ${settlement})`,
+      `Tổng tất toán ghi nhận: ${settlement} (${keToan.row_count} hạng mục nguyên vật liệu, gia công, lookbook, ads).\n\nGiá vốn sản phẩm Pyjama:\n${unitCosts || 'Đang cập nhật'}`,
+      'reference',
+      'high',
+      'ketoan,cost,pyjama,sheet1'
+    );
+  }
+
+  const bot2 = byName.get('telegram_bot_2');
+  if (bot2 && bot2.rows.length > 0) {
+    const firstHeader = bot2.headers[0] || '';
+    const statusLines = bot2.rows
+      .slice(0, 3)
+      .map((r) => {
+        const vals = bot2.headers.slice(0, 4).map((h) => r[h]).filter(Boolean);
+        return `• ${vals.join(' — ')}`;
+      })
+      .join('\n');
+    insertNote.run(
+      'tech_api',
+      'Setup Telegram Bot 2 — Kho Insight (Khối 7) & Kịch Bản CSKH (Khối 8)',
+      `${firstHeader}\n\nChỉ số vận hành:\n${statusLines}`,
+      'reference',
+      'high',
+      'telegram-bot,cskh,insight,sheet1'
+    );
+  }
+
+  const marketing = byName.get('Marketing');
+  if (marketing && marketing.rows.length > 0) {
+    const links = marketing.rows
+      .map((r) => {
+        const label = r[marketing.headers[0]] || 'Link';
+        const url = r['Link'] || r[marketing.headers[1]] || '';
+        return `• ${label}: ${url}`;
+      })
+      .join('\n');
+    insertNote.run(
+      'marketing',
+      'Tài liệu Marketing Plans (Bản Gốc Linh & Bản Chỉnh Sửa Quân)',
+      links,
+      'reference',
+      'high',
+      'marketing,sheets,links,sheet1'
+    );
+  }
+
+  const lookbook = byName.get('Mẫu Lookbook');
+  if (lookbook && lookbook.rows.length > 0) {
+    const models = lookbook.rows
+      .map((r) => `• ${r['Quản Lý']} (${r['Liên Hệ'] || 'Không SĐT'}) — Chi phí: ${r['Chi Phí']} — Drive: ${r['Sản Phẩm']}`)
+      .join('\n');
+    insertNote.run(
+      'marketing',
+      `Danh sách Mẫu Lookbook (${lookbook.row_count} mẫu)`,
+      models,
+      'reference',
+      'medium',
+      'lookbook,model,drive,sheet1'
+    );
+  }
+
+  const kol = byName.get('KOL');
+  const koc = byName.get('KOC');
+  const homestay = byName.get('Homestay');
+  const traJob = byName.get('Trả Job');
+  const formTab = [...byName.values()].find((t) => t.sheet_name.includes('forms.gle'));
+
+  const opsSummary = [
+    kol ? `• KOL: ${kol.row_count} creator` : null,
+    koc ? `• KOC (FastMoss): ${koc.row_count} kênh` : null,
+    homestay ? `• Homestay / Studio chụp hình: ${homestay.row_count} địa điểm tại Hà Nội` : null,
+    traJob ? `• Trả Job: ${traJob.row_count} dòng nghiệm thu video` : null,
+    formTab ? `• Form đăng ký mẫu Affiliate (${formTab.sheet_name}): ${formTab.row_count} lượt đăng ký` : null,
+  ]
+    .filter(Boolean)
+    .join('\n');
+
+  if (opsSummary) {
+    insertNote.run(
+      'setup',
+      'Tổng hợp Vận hành KOL / KOC / Homestay / Affiliate (Sheet 1)',
+      opsSummary,
+      'reference',
+      'medium',
+      'kol,koc,homestay,affiliate,sheet1'
+    );
+  }
+}
+
+export function extractMasterSheetData(db) {
+  const rows = db
+    .prepare('SELECT spreadsheet_id, sheet_name, headers_json, rows_json, row_count, synced_at FROM dynamic_sheet_tabs ORDER BY id ASC')
+    .all();
+
+  const tabs = rows.map((t) => ({
+    spreadsheet_id: t.spreadsheet_id,
+    sheet_name: t.sheet_name,
+    headers: JSON.parse(t.headers_json || '[]'),
+    rows: JSON.parse(t.rows_json || '[]'),
+    row_count: t.row_count,
+    synced_at: t.synced_at,
+  }));
+
+  const findTab = (predicate) => tabs.find((t) => predicate(t.sheet_name));
+
+  // 1. Kế Toán
+  const keToanTab = findTab((n) => n === 'Kế Toán');
+  const accounting = {
+    totalSettlement: null,
+    materials: [],
+    unitCosts: [],
+    syncedAt: keToanTab?.synced_at || null,
+  };
+  if (keToanTab) {
+    for (const r of keToanTab.rows) {
+      if (r['TẤT TOÁN'] && !accounting.totalSettlement) {
+        accounting.totalSettlement = r['TẤT TOÁN'];
+      }
+      if (r['Nguyên Vật Liệu']) {
+        accounting.materials.push({
+          item: r['Nguyên Vật Liệu'],
+          supplier: r['Xưởng'] || '',
+          unit: r['Đơn vị'] || '',
+          qty: r['Số Lượng'] ?? '',
+          unitPrice: r['Đơn Giá'] || '',
+          amount: r['Thành Tiền'] || '',
+          used: r['Đã Sử Dụng'] || '',
+          stock: r['Tồn Kho'] ?? '',
+          note: r['Ghi Chú'] || '',
+        });
+      }
+      if (r['Sản Phẩm (Pyjama)']) {
+        accounting.unitCosts.push({
+          product: r['Sản Phẩm (Pyjama)'],
+          qty: r['Số Lượng'] ?? '',
+          unitPrice: r['Đơn Giá'] || '',
+          total: r['Tổng'] || '',
+        });
+      }
+    }
+  }
+
+  // 2. telegram_bot_2 (Multi-section: Metrics + Khối 7 Insights + Khối 8 Scripts)
+  const bot2Tab = findTab((n) => n === 'telegram_bot_2');
+  const bot2 = {
+    banner: bot2Tab?.headers?.[0] || '',
+    lastSync: bot2Tab?.headers?.[1] || '',
+    metrics: [],
+    insights: [],
+    scripts: [],
+    syncedAt: bot2Tab?.synced_at || null,
+  };
+  if (bot2Tab) {
+    const h = bot2Tab.headers;
+    let mode = 'metrics';
+    let subHeaders = [];
+
+    for (const r of bot2Tab.rows) {
+      const vals = h.map((col) => r[col]);
+      const c0 = vals[0] != null ? String(vals[0]).trim() : '';
+
+      if (c0.includes('KHỐI 7')) {
+        mode = 'insights_header';
+        continue;
+      }
+      if (c0.includes('KHỐI 8')) {
+        mode = 'scripts_header';
+        continue;
+      }
+      if (mode === 'insights_header' && c0 === 'Mã ID') {
+        subHeaders = vals.map((v, i) => (v ? String(v).trim() : `Col_${i + 1}`));
+        mode = 'insights';
+        continue;
+      }
+      if (mode === 'scripts_header' && c0 === 'Mã ID') {
+        subHeaders = vals.map((v, i) => (v ? String(v).trim() : `Col_${i + 1}`));
+        mode = 'scripts';
+        continue;
+      }
+
+      if (mode === 'metrics' && c0) {
+        bot2.metrics.push({
+          label: c0,
+          value: vals[1] ?? '',
+          unit: vals[2] ?? '',
+          status: vals[3] ?? '',
+        });
+      } else if (mode === 'insights' && c0) {
+        const item = {};
+        subHeaders.forEach((sh, idx) => {
+          item[sh] = vals[idx] ?? '';
+        });
+        bot2.insights.push(item);
+      } else if (mode === 'scripts' && c0) {
+        const item = {};
+        subHeaders.forEach((sh, idx) => {
+          item[sh] = vals[idx] ?? '';
+        });
+        bot2.scripts.push(item);
+      }
+    }
+  }
+
+  // 3. Simple tabular tabs
+  const kolTab = findTab((n) => n === 'KOL');
+  const kocTab = findTab((n) => n === 'KOC');
+  const lookbookTab = findTab((n) => n === 'Mẫu Lookbook');
+  const marketingTab = findTab((n) => n === 'Marketing');
+  const homestayTab = findTab((n) => n === 'Homestay');
+  const traJobTab = findTab((n) => n === 'Trả Job');
+  const formTab = findTab((n) => n.includes('forms.gle'));
+
+  const marketingLinks = (marketingTab?.rows || []).map((r) => ({
+    label: r[marketingTab.headers[0]] || 'Tài liệu',
+    url: r['Link'] || r[marketingTab.headers[1]] || '',
+  }));
+
+  return {
+    accounting,
+    bot2,
+    kols: kolTab?.rows || [],
+    kocs: kocTab?.rows || [],
+    lookbookModels: lookbookTab?.rows || [],
+    marketingLinks,
+    homestays: homestayTab?.rows || [],
+    jobDeliverables: traJobTab?.rows || [],
+    sampleRegistrations: formTab?.rows || [],
+    sampleFormUrl: formTab?.sheet_name || 'https://forms.gle/A88SRxTZgwE8PWWD7',
+  };
+}
+
+async function fetchViaHtmlviewAndGviz(spreadsheetId) {
+  const htmlRes = await fetch(`https://docs.google.com/spreadsheets/d/${spreadsheetId}/htmlview`, {
+    headers: { 'User-Agent': 'QNS-Dashboard-Sync/1.0' },
+    redirect: 'follow',
+  });
+  if (!htmlRes.ok) {
+    return null;
+  }
+  const html = await htmlRes.text();
+  const matches = [...html.matchAll(/items\.push\(\{name:\s*"([^"]+)"[^}]*gid:\s*"(\d+)"/g)];
+  const tabDefs =
+    matches.length > 0
+      ? matches.map((m) => ({
+          name: m[1].replace(/\\\//g, '/').replace(/\\"/g, '"'),
+          gid: m[2],
+        }))
+      : [{ name: 'Sheet1', gid: '0' }];
+
+  const tabs = [];
+  for (const def of tabDefs) {
+    const csvRes = await fetch(
+      `https://docs.google.com/spreadsheets/d/${spreadsheetId}/gviz/tq?tqx=out:csv&gid=${def.gid}`,
+      {
+        headers: { 'User-Agent': 'QNS-Dashboard-Sync/1.0' },
+        redirect: 'follow',
+      }
+    );
+    const contentType = csvRes.headers.get('content-type') || '';
+    if (!csvRes.ok || !contentType.includes('text/csv')) {
+      return null;
+    }
+    const csvText = await csvRes.text();
+    const wb = XLSX.read(csvText, { type: 'string' });
+    const aoa = XLSX.utils.sheet_to_json(wb.Sheets[wb.SheetNames[0]], { header: 1, raw: true, defval: null });
+    tabs.push({ sheetName: def.name, aoa });
+  }
+  return tabs;
 }
 
 export async function syncGoogleSheetSource(db, source) {
@@ -406,6 +748,30 @@ export async function syncGoogleSheetSource(db, source) {
             tabs: tabSummaries,
           };
         }
+      }
+
+      // Optional fallback 2: Google Sheets htmlview + gviz/tq CSV (works when Viewer access is granted even if xlsx export is blocked)
+      const gvizTabs = await fetchViaHtmlviewAndGviz(source.spreadsheet_id);
+      if (gvizTabs && gvizTabs.length > 0) {
+        const { totalRowsAffected, tabSummaries } = ingestTabsAoa(db, source.spreadsheet_id, gvizTabs);
+        const summaryText = tabSummaries.map((t) => `${t.sheetName} (${t.rows} dòng)`).join(', ');
+        db.prepare(`
+          UPDATE sheet_sources
+          SET last_synced_at = datetime('now'), last_status = 'success', last_message = ?, row_count = ?
+          WHERE spreadsheet_id = ?
+        `).run(`Đã đồng bộ (GViz): ${summaryText}`, totalRowsAffected, source.spreadsheet_id);
+        db.prepare(`
+          INSERT INTO sync_logs (source_type, target, status, details, records_affected)
+          VALUES ('google_sheets_gviz', ?, 'success', ?, ?)
+        `).run(source.spreadsheet_id, summaryText, totalRowsAffected);
+        return {
+          ok: true,
+          spreadsheetId: source.spreadsheet_id,
+          status: 'success',
+          message: summaryText,
+          recordsAffected: totalRowsAffected,
+          tabs: tabSummaries,
+        };
       }
 
       const statusLabel = res.status === 401 || res.status === 403 ? 'unauthorized' : 'error';

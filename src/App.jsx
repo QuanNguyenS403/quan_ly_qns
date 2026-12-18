@@ -11,6 +11,7 @@ import {
   ExternalLink,
   Menu,
   X,
+  Layers,
 } from 'lucide-react';
 import { apiFetch } from './api';
 import LoginView from './components/LoginView';
@@ -19,6 +20,7 @@ import ProductsTab from './components/ProductsTab';
 import OrdersTab from './components/OrdersTab';
 import CustomersTab from './components/CustomersTab';
 import NotesTab from './components/NotesTab';
+import MasterOpsTab from './components/MasterOpsTab';
 import SyncSheetsTab from './components/SyncSheetsTab';
 import SettingsTab from './components/SettingsTab';
 
@@ -27,6 +29,7 @@ const NAV_ITEMS = [
   { id: 'orders', label: 'Đơn hàng', icon: ShoppingBag },
   { id: 'products', label: 'Sản phẩm Pyjama', icon: Package },
   { id: 'customers', label: 'Khách hàng CRM', icon: Users },
+  { id: 'master', label: 'Vận hành & CSKH', icon: Layers },
   { id: 'notes', label: 'Ghi chú & Setup', icon: ClipboardList },
   { id: 'sync', label: 'Đồng bộ & API', icon: RefreshCw },
   { id: 'settings', label: 'Tài khoản & Bảo mật', icon: Settings },
@@ -42,22 +45,25 @@ export default function App() {
   const [orders, setOrders] = useState([]);
   const [customers, setCustomers] = useState([]);
   const [notes, setNotes] = useState([]);
+  const [masterData, setMasterData] = useState(null);
   const [syncing, setSyncing] = useState(false);
 
   const loadAllData = useCallback(async () => {
     try {
-      const [sum, prod, ord, cust, nt] = await Promise.all([
+      const [sum, prod, ord, cust, nt, master] = await Promise.all([
         apiFetch('/api/dashboard/summary'),
         apiFetch('/api/products'),
         apiFetch('/api/orders'),
         apiFetch('/api/customers'),
         apiFetch('/api/notes'),
+        apiFetch('/api/master-data'),
       ]);
       setSummary(sum);
       setProducts(prod.products || []);
       setOrders(ord.orders || []);
       setCustomers(cust.customers || []);
       setNotes(nt.notes || []);
+      setMasterData(master);
     } catch (err) {
       if (err.status === 401) {
         setUser(null);
@@ -248,6 +254,7 @@ export default function App() {
           {activeTab === 'orders' && <OrdersTab orders={orders} onRefresh={loadAllData} />}
           {activeTab === 'products' && <ProductsTab products={products} onRefresh={loadAllData} />}
           {activeTab === 'customers' && <CustomersTab customers={customers} onRefresh={loadAllData} />}
+          {activeTab === 'master' && <MasterOpsTab masterData={masterData} />}
           {activeTab === 'notes' && <NotesTab notes={notes} onRefresh={loadAllData} />}
           {activeTab === 'sync' && <SyncSheetsTab onRefreshAll={loadAllData} currentUser={user} />}
           {activeTab === 'settings' && <SettingsTab currentUser={user} />}

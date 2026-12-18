@@ -4,7 +4,7 @@ import http from 'node:http';
 import * as XLSX from 'xlsx';
 import { createDatabase } from '../server/db.js';
 import { createApp } from '../server/app.js';
-import { ingestWorkbookBuffer } from '../server/sync.js';
+import { ingestWorkbookBuffer, ingestTabsAoa } from '../server/sync.js';
 
 function startTestServer() {
   const db = createDatabase(':memory:');
@@ -322,10 +322,122 @@ test('Regression: Vietnamese prices, Excel serial dates, cancelled order items e
 
     const newPush = await req(baseUrl, '/api/sync/webhook', {
       method: 'POST',
-      headers: { 'x-api-key': regen.data.webhookKey },
+      headers: { Authorization: undefined, 'x-api-key': regen.data.webhookKey },
       body: { type: 'note', data: { title: 'Should pass' } },
     });
     assert.equal(newPush.status, 200);
+  } finally {
+    server.close();
+  }
+});
+
+test('Sheet 1 multi-section ingestion (telegram_bot_2, Kế Toán, KOL, KOC, Homestay, Form) and /api/master-data', async () => {
+  const { db, server, baseUrl } = await startTestServer();
+  try {
+    const tabs = [
+      {
+        sheetName: 'Kế Toán',
+        aoa: [
+          ['Nguyên Vật Liệu', 'Xưởng', 'Đơn vị', 'Số Lượng', 'Đơn Giá', 'Thành Tiền', 'Đã Sử Dụng', 'Tồn Kho', 'Ghi Chú', 'TẤT TOÁN', 'Sản Phẩm (Pyjama)', 'Số Lượng', 'Đơn Giá', 'Tổng'],
+          ['Vải nhuyễn', 'Quân', 'Mét', null, '12.500 đ', '4.500.000 đ', '270m', null, null, '35.623.644 đ', 'Galaxia (S)', 60, '93.070 đ', '5.584.209 đ'],
+        ],
+      },
+      {
+        sheetName: 'telegram_bot_2',
+        aoa: [
+          ['🤖 BẢNG TỔNG HỢP', '13:30:13 18/12/2026', 'Thời gian thực', '🟢 Hoạt động tự động'],
+          ['Tổng Insight (Khối 7)', 155, 'Insight thực tế', '🔥 Đang hoạt động'],
+          ['💡 KHỐI 7: TIẾNG NÓI & INSIGHT KHÁCH HÀNG NỮ'],
+          ['Mã ID', 'Phân Loại Insight', 'Chủ Đề Cốt Lõi', 'Nội Dung Câu Hỏi / Băn Khoăn / Nỗi Đau Thực Tế', 'Tâm Lý & Cảm Xúc Khách Hàng', 'Tần Suất Bắt Gặp', 'Nền Tảng Thu Thập', 'Mổ Xẻ Động Cơ Ẩn Sâu', 'Giải Pháp & Hướng Tư Vấn Cho Shop'],
+          ['ins_01', '❓ Câu hỏi', 'Chất liệu', 'Có nóng không?', 'E dè', '90%', 'TikTok', 'Sợ phi bóng', 'Tư vấn lụa Satin'],
+          ['🏆 KHỐI 8: KHO KỊCH BẢN CHĂM SÓC KHÁCH HÀNG'],
+          ['Mã ID', 'Phân Loại Kịch Bản', 'Tình Huống / Bối Cảnh Áp Dụng', 'Câu Nói Kích Hoạt Của Khách', 'Kịch Bản Tư Vấn & Chốt Đơn (Mẫu Copy Gửi Khách)', 'Đòn Bẩy Tâm Lý (Psychological Trigger)', 'Mẹo Chốt Đơn Thực Chiến Cho CSKH'],
+          ['scr_01', '⚡ Bẻ gãy từ chối', 'Chê đắt', 'Sao đắt thế?', 'Mẫu tư vấn chuẩn', 'Cost per wear', 'Đồng cảm trước'],
+        ],
+      },
+      {
+        sheetName: 'KOL',
+        aoa: [
+          ['STT', 'Tên Trong Danh Sách', 'Instagram', 'Tiktok', 'Lĩnh Vực / Nội Dung', 'Ghi Chú'],
+          [1, 'pmint', 'https://instagram.com/a', 'https://tiktok.com/@a', 'Thời trang', 'KOC'],
+        ],
+      },
+      {
+        sheetName: 'KOC',
+        aoa: [
+          ['STT', 'Tên kênh', 'TikTok ID', 'Link kênh TikTok', 'Followers', 'GMV 28 ngày (FastMoss)', 'Ngành hàng / Sản phẩm chính', 'Ghi chú'],
+          [1, 'Thảo Đồ Bộ', '@trinh.thao.02', 'https://tiktok.com/@trinh.thao.02', '58.1K', '664,6Tr ₫', 'Pajamas', 'FastMoss'],
+        ],
+      },
+      {
+        sheetName: 'Mẫu Lookbook',
+        aoa: [
+          ['STT', 'Quản Lý', 'Liên Hệ', 'Chi Phí', 'Sản Phẩm'],
+          [1, 'Jen Anh', '', '1.200.000 đ', 'https://drive.google.com/drive/folders/abc'],
+        ],
+      },
+      {
+        sheetName: 'Marketing',
+        aoa: [
+          [null, 'Link'],
+          ['Bản Gốc (Linh)', 'https://docs.google.com/spreadsheets/d/orig'],
+          ['Bản Chỉnh Sửa (Quân)', 'https://docs.google.com/spreadsheets/d/edit'],
+        ],
+      },
+      {
+        sheetName: 'Homestay',
+        aoa: [
+          ['Tên Homestay', 'Địa Chỉ', 'Số Điện Thoại', 'Chi Phí', 'Link Threads', 'Link Instagram', 'Mô Tả', 'Đã Đi'],
+          ['Xình Xịch', 'Hà Nội', '0388881196', '550k/đêm', 'https://threads.net/@x', '', 'Retro', ''],
+        ],
+      },
+      {
+        sheetName: 'Trả Job',
+        aoa: [
+          ['Họ và Tên', 'Loại Sản Phẩm', 'Địa Chỉ', 'Số Điện Thoại', 'Facebook', 'Link Fb', 'Instagram', 'Link ig', 'Tiktok', 'Link Tiktok'],
+          ['Le diep', 'Galaxia Set', 'Thanh Hóa', '356820635', '', '', '', '', '@bichdiep', 'https://tiktok.com/@bichdiep/video/1'],
+        ],
+      },
+      {
+        sheetName: 'https://forms.gle/A88SRxTZgwE8PWWD7',
+        aoa: [
+          ['Dấu thời gian', 'ID Tikotk của bạn', 'Link kênh TikTok của bạn'],
+          [46093.64980324074, '@bichdiep2320004', 'www.tiktok.com/@bichdiep2320004'],
+        ],
+      },
+    ];
+
+    ingestTabsAoa(db, '1TnpncVKRa66Rjb_IFq_-W5yAWS-Lyvb8sQYBjHQCJec', tabs);
+    // Re-ingest to verify idempotent sheet1_sync notes
+    ingestTabsAoa(db, '1TnpncVKRa66Rjb_IFq_-W5yAWS-Lyvb8sQYBjHQCJec', tabs);
+
+    const login = await req(baseUrl, '/api/auth/login', {
+      method: 'POST',
+      body: { email: 'admin@quannguyens.com', password: process.env.ADMIN_PASSWORD || 'QnsAdmin@2026' },
+    });
+    const cookie = login.setCookie.split(';')[0];
+
+    const master = await req(baseUrl, '/api/master-data', { cookie });
+    assert.equal(master.status, 200);
+    assert.equal(master.data.accounting.totalSettlement, '35.623.644 đ');
+    assert.equal(master.data.accounting.materials.length, 1);
+    assert.equal(master.data.accounting.unitCosts.length, 1);
+    assert.equal(master.data.bot2.insights.length, 1);
+    assert.equal(master.data.bot2.insights[0]['Giải Pháp & Hướng Tư Vấn Cho Shop'], 'Tư vấn lụa Satin');
+    assert.equal(master.data.bot2.scripts.length, 1);
+    assert.equal(master.data.bot2.scripts[0]['Mẹo Chốt Đơn Thực Chiến Cho CSKH'], 'Đồng cảm trước');
+    assert.equal(master.data.kols.length, 1);
+    assert.equal(master.data.kocs.length, 1);
+    assert.equal(master.data.lookbookModels.length, 1);
+    assert.equal(master.data.marketingLinks.length, 2);
+    assert.equal(master.data.homestays.length, 1);
+    assert.equal(master.data.jobDeliverables.length, 1);
+    assert.equal(master.data.sampleRegistrations.length, 1);
+    assert.match(master.data.sampleRegistrations[0]['Dấu thời gian'], /^\d{4}-\d{2}-\d{2} \d{2}:\d{2}$/);
+
+    const notesRes = await req(baseUrl, '/api/notes', { cookie });
+    const sheet1Notes = notesRes.data.notes.filter((n) => n.source === 'sheet1_sync');
+    assert.equal(sheet1Notes.length, 5);
   } finally {
     server.close();
   }

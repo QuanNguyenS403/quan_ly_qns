@@ -10,6 +10,7 @@ import {
   syncWebsiteSitemap,
   processWebhookPush,
   rebuildCustomersFromOrders,
+  extractMasterSheetData,
 } from './sync.js';
 
 const SESSION_COOKIE = 'qns_session';
@@ -536,6 +537,10 @@ export function createApp(db) {
   });
 
   // --- SHEET SOURCES & DYNAMIC TABS ---
+  app.get('/api/master-data', requireAuth, (req, res) => {
+    res.json(extractMasterSheetData(db));
+  });
+
   app.get('/api/sheets/tabs', requireAuth, (req, res) => {
     const tabs = db
       .prepare(
