@@ -65,35 +65,39 @@ Hệ thống chạy backend Express + `node:sqlite` (`data/qns.db`) ở cổng `
    - `CNAME mail` → `mail92112.maychuemail.com`
    - (Và giữ nguyên mọi bản ghi `TXT` SPF/DKIM/DMARC nếu có.)
 
-### Bước 3: Build frontend & Cấu hình `.env` Production
+### Bước 3: Build frontend & Cấu hình `.env`
 ```bash
 npm install
 npm run build
 ```
-Trong file `.env` trên máy chạy server, cập nhật:
+Trong file `.env` trên máy chạy server, kiểm tra các biến:
 ```env
 PORT=3001
-NODE_ENV=production
 APP_DOMAIN=quannguyens.id.vn
 APP_URL=https://quannguyens.id.vn
 ```
+*(Không nên đặt `NODE_ENV=production` trong `.env` vì `vite build` sẽ báo warning; `npm start` và `ecosystem.config.cjs` đã tự động set `NODE_ENV=production` khi chạy server.)*
 > **Lưu ý bảo mật Live DB (`data/qns.db`):** `seedInitialData()` chỉ tạo admin và `webhook_api_key` khi DB chưa có dữ liệu. Nếu bạn đã khởi tạo `data/qns.db` trước đó, **không đổi mật khẩu hay webhook key chỉ bằng cách sửa `.env`** — hãy đăng nhập Dashboard và đổi trực tiếp trên giao diện:
 > - Đổi mật khẩu Admin tại mục **Tài khoản & Bảo mật**.
 > - Xoay vòng Webhook Key tại mục **Đồng bộ & API → Tạo key mới** (`POST /api/sync/regenerate-key`).
 
 ### Bước 4: Tạo & Chạy Cloudflare Tunnel riêng (`quan-ly-qns`)
-> **Cảnh báo quan trọng:** Nếu máy Windows đang chạy sẵn Windows Service `Cloudflared` (`C:\ProgramData\cloudflared\token`) cho dự án khác (ví dụ `nhacualand`), **tuyệt đối KHÔNG chạy `cloudflared service install` và KHÔNG ghi đè thư mục `C:\ProgramData\cloudflared\`**. Luôn dùng tunnel riêng với cờ `--config`.
+> **Cảnh báo quan trọng:**
+> - Nếu máy Windows đang chạy sẵn Windows Service `Cloudflared` (`C:\ProgramData\cloudflared\token`) cho dự án khác (ví dụ `nhacualand`), **tuyệt đối KHÔNG chạy `cloudflared service install` và KHÔNG ghi đè thư mục `C:\ProgramData\cloudflared\`**.
+> - Nếu tồn tại file cũ `C:\Users\<USER>\.cloudflared\config.yml`, mọi lệnh `cloudflared tunnel route dns` chạy **thiếu cờ `--config`** có thể bị đọc nhầm UUID tunnel cũ! Luôn tạo `cloudflared-config.yml` trước và truyền `--config cloudflared-config.yml`.
 
-1. Tạo tunnel và trỏ DNS *(nếu `C:\Users\<USER>\.cloudflared\cert.pem` đã tồn tại từ trước thì có thể bỏ qua `cloudflared tunnel login`; kiểm tra tunnel cũ bằng `cloudflared tunnel list`)*:
+1. Tạo tunnel mới *(nếu `C:\Users\<USER>\.cloudflared\cert.pem` đã tồn tại từ trước thì bỏ qua `cloudflared tunnel login`; kiểm tra tunnel bằng `cloudflared tunnel list`)*:
    ```powershell
-   cloudflared tunnel login
    cloudflared tunnel create quan-ly-qns
-   cloudflared tunnel route dns quan-ly-qns quannguyens.id.vn
-   cloudflared tunnel route dns quan-ly-qns www.quannguyens.id.vn
    ```
-   *(Nếu DNS vẫn còn bản ghi CNAME cũ từ tunnel trước, thêm cờ `-f` vào lệnh `route dns` hoặc xóa CNAME cũ ở Bước 2 trước khi chạy.)*
-2. **Bắt buộc tạo `cloudflared-config.yml` trước khi chạy PM2:** Sao chép `cloudflared-config.example.yml` thành `cloudflared-config.yml` (đã được `.gitignore` bỏ qua) và điền `<TUNNEL_UUID>` + đường dẫn credentials `.json` vừa sinh trong `C:\Users\<USER>\.cloudflared\`.
-3. Chạy bằng PM2 (khuyến nghị) để quản lý cả app Node.js (`qns-dashboard`) và tunnel (`qns-tunnel`) độc lập:
+2. **Tạo `cloudflared-config.yml` ngay sau khi có UUID:** Sao chép `cloudflared-config.example.yml` thành `cloudflared-config.yml` (đã được `.gitignore` bỏ qua) và điền `<TUNNEL_UUID>` + đường dẫn credentials `.json` vừa sinh trong `C:\Users\<USER>\.cloudflared\`.
+3. Trỏ DNS bằng đúng `--config cloudflared-config.yml` (dùng `-f` nếu cần ghi đè CNAME cũ):
+   ```powershell
+   cloudflared tunnel --config cloudflared-config.yml route dns -f quan-ly-qns quannguyens.id.vn
+   cloudflared tunnel --config cloudflared-config.yml route dns -f quan-ly-qns www.quannguyens.id.vn
+   ```
+   *(Kiểm tra log in ra phải khớp đúng `tunnelID=<TUNNEL_UUID>` của `quan-ly-qns`.)*
+4. Chạy bằng PM2 (khuyến nghị) để quản lý cả app Node.js (`qns-dashboard`) và tunnel (`qns-tunnel`) độc lập:
    ```powershell
    npm install -g pm2
    pm2 start ecosystem.config.cjs
