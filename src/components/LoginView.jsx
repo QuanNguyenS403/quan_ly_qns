@@ -33,7 +33,14 @@ export default function LoginView({ onLogin }) {
 
       <div className="w-full max-w-md relative z-10">
         <div className="text-center mb-8">
-          <div className="inline-flex items-center gap-2 px-3 py-1 rounded-full bg-amber-500/10 border border-amber-500/20 text-amber-300 text-xs font-medium mb-4">
+          <div className="flex justify-center mb-4">
+            <img
+              src="/logo.jpg"
+              alt="QuanNguyenS Logo"
+              className="w-16 h-16 rounded-2xl object-cover border border-amber-400/30 shadow-lg shadow-amber-500/10"
+            />
+          </div>
+          <div className="inline-flex items-center gap-2 px-3 py-1 rounded-full bg-amber-500/10 border border-amber-500/20 text-amber-300 text-xs font-medium mb-3">
             <ShieldCheck className="w-3.5 h-3.5" />
             <span>Hệ Thống Quản Trị Nội Bộ</span>
           </div>

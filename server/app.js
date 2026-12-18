@@ -663,6 +663,18 @@ export function createApp(db) {
     return res.type('text/plain').send('User-agent: *\nDisallow: /\n');
   });
 
+  app.get('/favicon.ico', (req, res) => {
+    const distLogoPath = path.join(distDir, 'logo.jpg');
+    const publicLogoPath = path.join(appRoot, 'public', 'logo.jpg');
+    if (fs.existsSync(distLogoPath)) {
+      return res.type('image/jpeg').sendFile(distLogoPath);
+    }
+    if (fs.existsSync(publicLogoPath)) {
+      return res.type('image/jpeg').sendFile(publicLogoPath);
+    }
+    return res.status(404).end();
+  });
+
   // Serve built frontend in production (or whenever dist/ exists)
   if (fs.existsSync(distDir)) {
     app.use(express.static(distDir));

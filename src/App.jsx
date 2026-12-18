@@ -123,9 +123,16 @@ export default function App() {
       {/* Sidebar Desktop */}
       <aside className="hidden lg:flex lg:w-64 lg:flex-col border-r border-white/10 bg-[#0f1218] p-4 justify-between shrink-0">
         <div>
-          <div className="px-2 py-3 mb-5 border-b border-white/10">
-            <div className="font-serif-brand text-2xl font-semibold text-white tracking-wide">QuanNguyenS</div>
-            <div className="text-[11px] uppercase tracking-[0.2em] text-amber-300/80 mt-0.5">QNS Internal Hub</div>
+          <div className="px-2 py-3 mb-5 border-b border-white/10 flex items-center gap-3">
+            <img
+              src="/logo.jpg"
+              alt="QuanNguyenS Logo"
+              className="w-10 h-10 rounded-xl object-cover border border-amber-400/30 shrink-0"
+            />
+            <div className="min-w-0">
+              <div className="font-serif-brand text-xl font-semibold text-white tracking-wide leading-tight">QuanNguyenS</div>
+              <div className="text-[10px] uppercase tracking-[0.18em] text-amber-300/80 mt-0.5">QNS Internal Hub</div>
+            </div>
           </div>
 
           <nav className="space-y-1">
@@ -183,7 +190,14 @@ export default function App() {
           <div className="w-64 bg-[#0f1218] border-r border-white/10 p-4 flex flex-col justify-between">
             <div>
               <div className="flex items-center justify-between mb-5 pb-3 border-b border-white/10">
-                <span className="font-serif-brand text-2xl font-semibold text-white">QuanNguyenS</span>
+                <div className="flex items-center gap-2.5">
+                  <img
+                    src="/logo.jpg"
+                    alt="QuanNguyenS Logo"
+                    className="w-8 h-8 rounded-lg object-cover border border-amber-400/30 shrink-0"
+                  />
+                  <span className="font-serif-brand text-xl font-semibold text-white">QuanNguyenS</span>
+                </div>
                 <button onClick={() => setMobileMenu(false)} className="text-slate-400">
                   <X className="w-5 h-5" />
                 </button>
