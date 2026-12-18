@@ -1,6 +1,7 @@
 import React, { useState, useEffect } from 'react';
 import { Shield, UserPlus, Trash2, KeyRound } from 'lucide-react';
 import { apiFetch } from '../api';
+import PasswordInput from './PasswordInput';
 
 export default function SettingsTab({ currentUser }) {
   const [users, setUsers] = useState([]);
@@ -66,16 +67,14 @@ export default function SettingsTab({ currentUser }) {
           Đổi mật khẩu tài khoản ({currentUser?.email})
         </div>
         <form onSubmit={handleChangePassword} className="grid grid-cols-1 sm:grid-cols-3 gap-3 text-xs">
-          <input
-            type="password"
+          <PasswordInput
             required
             placeholder="Mật khẩu hiện tại"
             value={pwForm.currentPassword}
             onChange={(e) => setPwForm({ ...pwForm, currentPassword: e.target.value })}
             className="px-3 py-2 rounded-xl bg-[#0b0d12] border border-white/10 text-white"
           />
-          <input
-            type="password"
+          <PasswordInput
             required
             placeholder="Mật khẩu mới (>= 6 ký tự)"
             value={pwForm.newPassword}
@@ -111,8 +110,7 @@ export default function SettingsTab({ currentUser }) {
               onChange={(e) => setNewUser({ ...newUser, name: e.target.value })}
               className="px-3 py-2 rounded-xl bg-[#0b0d12] border border-white/10 text-white"
             />
-            <input
-              type="password"
+            <PasswordInput
               required
               placeholder="Mật khẩu"
               value={newUser.password}

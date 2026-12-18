@@ -1,6 +1,7 @@
 import React, { useState } from 'react';
 import { Lock, Mail, ArrowRight, ShieldCheck } from 'lucide-react';
 import { apiFetch } from '../api';
+import PasswordInput from './PasswordInput';
 
 export default function LoginView({ onLogin }) {
   const [email, setEmail] = useState('');
@@ -84,17 +85,14 @@ export default function LoginView({ onLogin }) {
 
             <div>
               <label className="block text-xs font-medium text-slate-300 mb-1.5">Mật khẩu</label>
-              <div className="relative">
-                <Lock className="w-4 h-4 text-slate-400 absolute left-3.5 top-1/2 -translate-y-1/2" />
-                <input
-                  type="password"
-                  required
-                  value={password}
-                  onChange={(e) => setPassword(e.target.value)}
-                  placeholder="••••••••••••"
-                  className="w-full pl-10 pr-4 py-2.5 rounded-xl bg-[#0b0d12] border border-white/10 text-white text-sm focus:outline-none focus:border-amber-400/60 transition"
-                />
-              </div>
+              <PasswordInput
+                leftIcon={Lock}
+                required
+                value={password}
+                onChange={(e) => setPassword(e.target.value)}
+                placeholder="••••••••••••"
+                className="pl-10 pr-10 py-2.5 rounded-xl bg-[#0b0d12] border border-white/10 text-white text-sm focus:outline-none focus:border-amber-400/60 transition"
+              />
             </div>
 
             <button
