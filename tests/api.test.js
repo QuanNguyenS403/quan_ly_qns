@@ -1,8 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import fs from 'node:fs';
 import http from 'node:http';
-import path from 'node:path';
 import * as XLSX from 'xlsx';
 import { createDatabase } from '../server/db.js';
 import { createApp } from '../server/app.js';
@@ -480,14 +478,21 @@ test('Cloudflare proxy headers set and clear Secure session cookie in production
     assert.match(logout.setCookie, /SameSite=Lax/i);
     assert.match(logout.setCookie, /Secure/i);
 
-    const distRobots = path.join(process.cwd(), 'dist', 'robots.txt');
-    if (fs.existsSync(distRobots)) {
-      const robotsRes = await fetch(`${baseUrl}/robots.txt`);
-      assert.equal(robotsRes.status, 200);
-      const robotsText = await robotsRes.text();
-      assert.match(robotsText, /User-agent:\s*\*/);
-      assert.match(robotsText, /Disallow:\s*\//);
-    }
+    const robotsRes = await fetch(`${baseUrl}/robots.txt`);
+    assert.equal(robotsRes.status, 200);
+    assert.match(robotsRes.headers.get('content-type') || '', /text\/plain/i);
+    const robotsText = await robotsRes.text();
+    assert.match(robotsText, /User-agent:\s*\*/);
+    assert.match(robotsText, /Disallow:\s*\//);
+
+    // Direct local HTTP in production omits Secure so localhost access still works
+    const localLogin = await req(baseUrl, '/api/auth/login', {
+      method: 'POST',
+      body: { email: 'admin@quannguyens.com', password: process.env.ADMIN_PASSWORD || 'QnsAdmin@2026' },
+    });
+    assert.equal(localLogin.status, 200);
+    assert.ok(localLogin.setCookie);
+    assert.doesNotMatch(localLogin.setCookie, /;\s*Secure/i);
   } finally {
     process.env.NODE_ENV = prevEnv;
     server.close();

@@ -3,6 +3,7 @@ import cookieParser from 'cookie-parser';
 import crypto from 'node:crypto';
 import fs from 'node:fs';
 import path from 'node:path';
+import { fileURLToPath } from 'node:url';
 import { hashPassword, verifyPassword, hashToken } from './db.js';
 import {
   ingestWorkbookBuffer,
@@ -646,8 +647,23 @@ export function createApp(db) {
     res.json({ webhookKey: newKey });
   });
 
+  // Always block search engine indexing even before/without dist build
+  const appRoot = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
+  const distDir = path.join(appRoot, 'dist');
+  const publicRobotsPath = path.join(appRoot, 'public', 'robots.txt');
+
+  app.get('/robots.txt', (req, res) => {
+    const distRobotsPath = path.join(distDir, 'robots.txt');
+    if (fs.existsSync(distRobotsPath)) {
+      return res.sendFile(distRobotsPath);
+    }
+    if (fs.existsSync(publicRobotsPath)) {
+      return res.sendFile(publicRobotsPath);
+    }
+    return res.type('text/plain').send('User-agent: *\nDisallow: /\n');
+  });
+
   // Serve built frontend in production (or whenever dist/ exists)
-  const distDir = path.join(process.cwd(), 'dist');
   if (fs.existsSync(distDir)) {
     app.use(express.static(distDir));
     app.get('*', (req, res, next) => {

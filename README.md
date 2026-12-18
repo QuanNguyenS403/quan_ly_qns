@@ -84,14 +84,15 @@ APP_URL=https://quannguyens.id.vn
 ### Bước 4: Tạo & Chạy Cloudflare Tunnel riêng (`quan-ly-qns`)
 > **Cảnh báo quan trọng:** Nếu máy Windows đang chạy sẵn Windows Service `Cloudflared` (`C:\ProgramData\cloudflared\token`) cho dự án khác (ví dụ `nhacualand`), **tuyệt đối KHÔNG chạy `cloudflared service install` và KHÔNG ghi đè thư mục `C:\ProgramData\cloudflared\`**. Luôn dùng tunnel riêng với cờ `--config`.
 
-1. Tạo tunnel và trỏ DNS:
+1. Tạo tunnel và trỏ DNS *(nếu `C:\Users\<USER>\.cloudflared\cert.pem` đã tồn tại từ trước thì có thể bỏ qua `cloudflared tunnel login`; kiểm tra tunnel cũ bằng `cloudflared tunnel list`)*:
    ```powershell
    cloudflared tunnel login
    cloudflared tunnel create quan-ly-qns
    cloudflared tunnel route dns quan-ly-qns quannguyens.id.vn
    cloudflared tunnel route dns quan-ly-qns www.quannguyens.id.vn
    ```
-2. Sao chép `cloudflared-config.example.yml` thành `cloudflared-config.yml` (đã được `.gitignore` bỏ qua) và điền `<TUNNEL_UUID>` + đường dẫn credentials `.json` vừa sinh trong `C:\Users\<USER>\.cloudflared\`.
+   *(Nếu DNS vẫn còn bản ghi CNAME cũ từ tunnel trước, thêm cờ `-f` vào lệnh `route dns` hoặc xóa CNAME cũ ở Bước 2 trước khi chạy.)*
+2. **Bắt buộc tạo `cloudflared-config.yml` trước khi chạy PM2:** Sao chép `cloudflared-config.example.yml` thành `cloudflared-config.yml` (đã được `.gitignore` bỏ qua) và điền `<TUNNEL_UUID>` + đường dẫn credentials `.json` vừa sinh trong `C:\Users\<USER>\.cloudflared\`.
 3. Chạy bằng PM2 (khuyến nghị) để quản lý cả app Node.js (`qns-dashboard`) và tunnel (`qns-tunnel`) độc lập:
    ```powershell
    npm install -g pm2
