@@ -584,6 +584,7 @@ export function extractMasterSheetData(db) {
   const bot2 = {
     banner: bot2Tab?.headers?.[0] || '',
     lastSync: bot2Tab?.headers?.[1] || '',
+    statusBanner: bot2Tab?.headers?.[3] || '',
     metrics: [],
     insights: [],
     scripts: [],

@@ -164,11 +164,18 @@ export default function MasterOpsTab({ masterData }) {
                 </div>
                 <p className="text-xs text-slate-400 mt-1">{bot2?.banner || 'Chưa đồng bộ tab telegram_bot_2'}</p>
               </div>
-              {bot2?.lastSync && (
-                <span className="px-3 py-1 rounded-lg bg-emerald-500/15 text-emerald-300 text-xs font-medium shrink-0">
-                  {bot2.lastSync}
-                </span>
-              )}
+              <div className="flex flex-wrap items-center gap-2 shrink-0">
+                {bot2?.statusBanner && (
+                  <span className="px-3 py-1 rounded-lg bg-sky-500/15 text-sky-300 text-xs font-medium">
+                    {bot2.statusBanner}
+                  </span>
+                )}
+                {bot2?.lastSync && (
+                  <span className="px-3 py-1 rounded-lg bg-emerald-500/15 text-emerald-300 text-xs font-medium">
+                    {bot2.lastSync}
+                  </span>
+                )}
+              </div>
             </div>
 
             {bot2?.metrics?.length > 0 && (
@@ -354,11 +361,12 @@ export default function MasterOpsTab({ masterData }) {
                     <th className="pb-2.5">Thành tiền</th>
                     <th className="pb-2.5">Đã sử dụng</th>
                     <th className="pb-2.5">Tồn kho</th>
+                    <th className="pb-2.5">Ghi chú</th>
                   </tr>
                 </thead>
                 <tbody className="divide-y divide-white/5">
                   {(accounting?.materials || [])
-                    .filter((m) => !searchLower || `${m.item} ${m.supplier}`.toLowerCase().includes(searchLower))
+                    .filter((m) => !searchLower || `${m.item} ${m.supplier} ${m.note}`.toLowerCase().includes(searchLower))
                     .map((m, idx) => (
                       <tr key={idx} className="hover:bg-white/[0.02]">
                         <td className="py-2.5 font-medium text-white">{m.item}</td>
@@ -369,6 +377,7 @@ export default function MasterOpsTab({ masterData }) {
                         <td className="py-2.5 text-amber-300 font-semibold">{m.amount || '—'}</td>
                         <td className="py-2.5 text-slate-400">{m.used || '—'}</td>
                         <td className="py-2.5 text-slate-400">{m.stock !== '' ? m.stock : '—'}</td>
+                        <td className="py-2.5 text-slate-400">{m.note || '—'}</td>
                       </tr>
                     ))}
                 </tbody>
@@ -448,7 +457,8 @@ export default function MasterOpsTab({ masterData }) {
                     <th className="pb-2.5 pr-3">Followers</th>
                     <th className="pb-2.5 pr-3">GMV 28 ngày</th>
                     <th className="pb-2.5 pr-3">Ngành hàng</th>
-                    <th className="pb-2.5">Link</th>
+                    <th className="pb-2.5 pr-3">Link</th>
+                    <th className="pb-2.5">Ghi chú</th>
                   </tr>
                 </thead>
                 <tbody className="divide-y divide-white/5">
@@ -460,7 +470,8 @@ export default function MasterOpsTab({ masterData }) {
                       <td className="py-2.5 pr-3 text-slate-200">{r['Followers']}</td>
                       <td className="py-2.5 pr-3 text-emerald-300 font-semibold">{r['GMV 28 ngày (FastMoss)']}</td>
                       <td className="py-2.5 pr-3 text-slate-300 max-w-xs">{r['Ngành hàng / Sản phẩm chính']}</td>
-                      <td className="py-2.5"><LinkCell value={r['Link kênh TikTok']} label="Kênh TikTok" /></td>
+                      <td className="py-2.5 pr-3"><LinkCell value={r['Link kênh TikTok']} label="Kênh TikTok" /></td>
+                      <td className="py-2.5 text-slate-400">{r['Ghi chú'] || '—'}</td>
                     </tr>
                   ))}
                 </tbody>
@@ -477,6 +488,8 @@ export default function MasterOpsTab({ masterData }) {
                     <th className="pb-2.5 pr-3">Zalo</th>
                     <th className="pb-2.5 pr-3">GMV 30d</th>
                     <th className="pb-2.5 pr-3">Sản phẩm chọn</th>
+                    <th className="pb-2.5 pr-3">Content kênh</th>
+                    <th className="pb-2.5 pr-3">Ý tưởng Content QNS</th>
                     <th className="pb-2.5 pr-3">Reup Meta</th>
                     <th className="pb-2.5">Minh chứng</th>
                   </tr>
@@ -495,6 +508,14 @@ export default function MasterOpsTab({ masterData }) {
                       </td>
                       <td className="py-2.5 pr-3 text-amber-300">
                         {r['Chọn sản phẩm trải nghiệm ( có thể chọn 1 trong 2 hoặc cả 2 )'] || '—'}
+                      </td>
+                      <td className="py-2.5 pr-3 text-slate-300">
+                        {r['Content của kênh bạn ?'] || '—'}
+                      </td>
+                      <td className="py-2.5 pr-3 text-slate-300 max-w-xs">
+                        {r['Bạn sẽ sử dụng content nào đối với sản phẩm pyjama của QuanNguyenS? ( brief qua ý tưởng content ở mục khác )'] ||
+                          Object.entries(r).find(([k]) => k.includes('sử dụng content nào'))?.[1] ||
+                          '—'}
                       </td>
                       <td className="py-2.5 pr-3 text-slate-300">
                         {r['Bạn có thể Reup qua Meta ( Facebook or IG or Thread) không? \nSẼ ĐƯỢC ƯU TIÊN NHẬN MẪU'] ||
@@ -519,7 +540,9 @@ export default function MasterOpsTab({ masterData }) {
                     <th className="pb-2.5 pr-3">SĐT</th>
                     <th className="pb-2.5 pr-3">Địa chỉ</th>
                     <th className="pb-2.5 pr-3">TikTok ID</th>
-                    <th className="pb-2.5">Link Video / Kênh</th>
+                    <th className="pb-2.5 pr-3">Link Video / Kênh</th>
+                    <th className="pb-2.5 pr-3">Facebook</th>
+                    <th className="pb-2.5">Instagram</th>
                   </tr>
                 </thead>
                 <tbody className="divide-y divide-white/5">
@@ -530,8 +553,22 @@ export default function MasterOpsTab({ masterData }) {
                       <td className="py-2.5 pr-3 text-slate-300">{r['Số Điện Thoại'] || '—'}</td>
                       <td className="py-2.5 pr-3 text-slate-400 max-w-xs">{r['Địa Chỉ'] || '—'}</td>
                       <td className="py-2.5 pr-3 font-mono text-sky-300">{r['Tiktok'] || '—'}</td>
-                      <td className="py-2.5">
+                      <td className="py-2.5 pr-3">
                         <LinkCell value={r['Link Tiktok']} label="Video TikTok" />
+                      </td>
+                      <td className="py-2.5 pr-3">
+                        <div className="flex flex-col gap-1">
+                          {r['Facebook'] && <LinkCell value={r['Facebook']} label="FB Profile" />}
+                          {r['Link Fb'] && <LinkCell value={r['Link Fb']} label="Link FB" />}
+                          {!r['Facebook'] && !r['Link Fb'] && <span className="text-slate-500">—</span>}
+                        </div>
+                      </td>
+                      <td className="py-2.5">
+                        <div className="flex flex-col gap-1">
+                          {r['Instagram'] && <LinkCell value={r['Instagram']} label="IG Profile" />}
+                          {r['Link ig'] && <LinkCell value={r['Link ig']} label="Link IG" />}
+                          {!r['Instagram'] && !r['Link ig'] && <span className="text-slate-500">—</span>}
+                        </div>
                       </td>
                     </tr>
                   ))}

@@ -395,14 +395,14 @@ test('Sheet 1 multi-section ingestion (telegram_bot_2, Kế Toán, KOL, KOC, Hom
         sheetName: 'Trả Job',
         aoa: [
           ['Họ và Tên', 'Loại Sản Phẩm', 'Địa Chỉ', 'Số Điện Thoại', 'Facebook', 'Link Fb', 'Instagram', 'Link ig', 'Tiktok', 'Link Tiktok'],
-          ['Le diep', 'Galaxia Set', 'Thanh Hóa', '356820635', '', '', '', '', '@bichdiep', 'https://tiktok.com/@bichdiep/video/1'],
+          ['Le diep', 'Galaxia Set', 'Thanh Hóa', '356820635', 'https://fb.com/lediep', 'https://fb.com/share/r/123', 'https://ig.com/lediep', 'https://ig.com/p/123', '@bichdiep', 'https://tiktok.com/@bichdiep/video/1'],
         ],
       },
       {
         sheetName: 'https://forms.gle/A88SRxTZgwE8PWWD7',
         aoa: [
-          ['Dấu thời gian', 'ID Tikotk của bạn', 'Link kênh TikTok của bạn'],
-          [46093.64980324074, '@bichdiep2320004', 'www.tiktok.com/@bichdiep2320004'],
+          ['Dấu thời gian', 'ID Tikotk của bạn', 'Link kênh TikTok của bạn', 'Content của kênh bạn ?', 'Bạn sẽ sử dụng content nào đối với sản phẩm pyjama của QuanNguyenS? ( brief qua ý tưởng content ở mục khác )'],
+          [46093.64980324074, '@bichdiep2320004', 'www.tiktok.com/@bichdiep2320004', 'Daily', 'Vlog'],
         ],
       },
     ];
@@ -422,17 +422,22 @@ test('Sheet 1 multi-section ingestion (telegram_bot_2, Kế Toán, KOL, KOC, Hom
     assert.equal(master.data.accounting.totalSettlement, '35.623.644 đ');
     assert.equal(master.data.accounting.materials.length, 1);
     assert.equal(master.data.accounting.unitCosts.length, 1);
+    assert.equal(master.data.bot2.statusBanner, '🟢 Hoạt động tự động');
     assert.equal(master.data.bot2.insights.length, 1);
     assert.equal(master.data.bot2.insights[0]['Giải Pháp & Hướng Tư Vấn Cho Shop'], 'Tư vấn lụa Satin');
     assert.equal(master.data.bot2.scripts.length, 1);
     assert.equal(master.data.bot2.scripts[0]['Mẹo Chốt Đơn Thực Chiến Cho CSKH'], 'Đồng cảm trước');
     assert.equal(master.data.kols.length, 1);
     assert.equal(master.data.kocs.length, 1);
+    assert.equal(master.data.kocs[0]['Ghi chú'], 'FastMoss');
     assert.equal(master.data.lookbookModels.length, 1);
     assert.equal(master.data.marketingLinks.length, 2);
     assert.equal(master.data.homestays.length, 1);
     assert.equal(master.data.jobDeliverables.length, 1);
+    assert.equal(master.data.jobDeliverables[0]['Facebook'], 'https://fb.com/lediep');
+    assert.equal(master.data.jobDeliverables[0]['Link Fb'], 'https://fb.com/share/r/123');
     assert.equal(master.data.sampleRegistrations.length, 1);
+    assert.equal(master.data.sampleRegistrations[0]['Content của kênh bạn ?'], 'Daily');
     assert.match(master.data.sampleRegistrations[0]['Dấu thời gian'], /^\d{4}-\d{2}-\d{2} \d{2}:\d{2}$/);
 
     const notesRes = await req(baseUrl, '/api/notes', { cookie });
