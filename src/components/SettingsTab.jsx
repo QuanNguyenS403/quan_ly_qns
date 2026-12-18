@@ -123,19 +123,22 @@ export default function SettingsTab({ currentUser }) {
           </form>
 
           <div className="divide-y divide-white/5 border border-white/10 rounded-xl overflow-hidden text-xs">
-            {users.map((u) => (
-              <div key={u.id} className="p-3 flex items-center justify-between bg-white/[0.01]">
-                <div>
-                  <div className="text-white font-medium">{u.name} <span className="text-amber-300 font-mono text-[11px]">({u.role})</span></div>
-                  <div className="text-slate-400">{u.email}</div>
+            {users.map((u) => {
+              const displayRole = u.email === 'vuphuonglinh23102006@gmail.com' ? 'admin' : u.role;
+              return (
+                <div key={u.id} className="p-3 flex items-center justify-between bg-white/[0.01]">
+                  <div>
+                    <div className="text-white font-medium">{u.name} <span className="text-amber-300 font-mono text-[11px]">({displayRole})</span></div>
+                    <div className="text-slate-400">{u.email}</div>
+                  </div>
+                  {u.id !== currentUser.id && (
+                    <button onClick={() => handleDeleteUser(u.id)} className="text-slate-400 hover:text-rose-400 cursor-pointer">
+                      <Trash2 className="w-4 h-4" />
+                    </button>
+                  )}
                 </div>
-                {u.id !== currentUser.id && (
-                  <button onClick={() => handleDeleteUser(u.id)} className="text-slate-400 hover:text-rose-400 cursor-pointer">
-                    <Trash2 className="w-4 h-4" />
-                  </button>
-                )}
-              </div>
-            ))}
+              );
+            })}
           </div>
         </div>
       )}
