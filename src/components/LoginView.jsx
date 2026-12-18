@@ -1,9 +1,9 @@
 import React, { useState } from 'react';
-import { Lock, Mail, ArrowRight, ShieldCheck, Sparkles } from 'lucide-react';
+import { Lock, Mail, ArrowRight, ShieldCheck } from 'lucide-react';
 import { apiFetch } from '../api';
 
 export default function LoginView({ onLogin }) {
-  const [email, setEmail] = useState('admin@quannguyens.com');
+  const [email, setEmail] = useState('');
   const [password, setPassword] = useState('');
   const [error, setError] = useState('');
   const [loading, setLoading] = useState(false);
@@ -99,14 +99,6 @@ export default function LoginView({ onLogin }) {
               {!loading && <ArrowRight className="w-4 h-4" />}
             </button>
           </form>
-
-          <div className="mt-6 pt-5 border-t border-white/10 flex items-start gap-2.5 text-xs text-slate-400">
-            <Sparkles className="w-4 h-4 text-amber-400 shrink-0 mt-0.5" />
-            <div>
-              Tài khoản mặc định khi khởi tạo lần đầu: <code className="text-slate-200">admin@quannguyens.com</code> /{' '}
-              <code className="text-slate-200">QnsAdmin@2026</code>. Hãy đổi mật khẩu trong mục Cài đặt sau khi đăng nhập.
-            </div>
-          </div>
         </div>
       </div>
     </div>

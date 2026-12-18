@@ -194,15 +194,22 @@ export function createDatabase(dbPath) {
 }
 
 function seedInitialData(db) {
-  // 1. Seed default admin user if no users exist
+  // 1. Seed default admin user if no users exist, or ensure configured ADMIN_EMAIL exists
+  const adminEmail = (process.env.ADMIN_EMAIL || 'admin@quannguyens.com').trim().toLowerCase();
+  const adminPass = process.env.ADMIN_PASSWORD || 'QnsAdmin@2026';
+  const adminName = process.env.ADMIN_NAME || 'Quân Nguyễn (Admin)';
   const userCount = db.prepare('SELECT COUNT(*) AS cnt FROM users').get().cnt;
   if (userCount === 0) {
-    const adminEmail = (process.env.ADMIN_EMAIL || 'admin@quannguyens.com').trim().toLowerCase();
-    const adminPass = process.env.ADMIN_PASSWORD || 'QnsAdmin@2026';
-    const adminName = process.env.ADMIN_NAME || 'Quân Nguyễn (Admin)';
     db.prepare(
       'INSERT INTO users (email, name, role, password_hash) VALUES (?, ?, ?, ?)'
     ).run(adminEmail, adminName, 'admin', hashPassword(adminPass));
+  } else if (process.env.ADMIN_EMAIL) {
+    const existingAdmin = db.prepare('SELECT id FROM users WHERE email = ?').get(adminEmail);
+    if (!existingAdmin) {
+      db.prepare(
+        'INSERT INTO users (email, name, role, password_hash) VALUES (?, ?, ?, ?)'
+      ).run(adminEmail, adminName, 'admin', hashPassword(adminPass));
+    }
   }
 
   // 2. Seed webhook API key if not set
