@@ -19,6 +19,9 @@ async function runAllSyncs() {
 
 app.listen(PORT, async () => {
   console.log(`[QNS Dashboard] Server listening on http://localhost:${PORT}`);
+  if (process.env.APP_URL) {
+    console.log(`[QNS Dashboard] Public URL: ${process.env.APP_URL}`);
+  }
 
   // Initial background sync on startup if DB has no orders yet
   const orderCount = db.prepare('SELECT COUNT(*) AS cnt FROM orders').get().cnt;

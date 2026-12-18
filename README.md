@@ -1,6 +1,6 @@
 # QuanNguyenS (QNS) — Hệ Thống Quản Lý Nội Bộ & Đồng Bộ Dữ Liệu
 
-Dashboard quản lý nội bộ cho thương hiệu thời trang sleepwear **QuanNguyenS (`quannguyens.com`)**, tích hợp đồng bộ dữ liệu từ Google Sheets, quét sitemap website, và API Webhook push theo thời gian thực.
+Dashboard quản lý nội bộ cho thương hiệu thời trang sleepwear **QuanNguyenS (`quannguyens.com`)**, chạy tại domain nội bộ **`https://quannguyens.id.vn`** qua Cloudflare Tunnel, tích hợp đồng bộ dữ liệu từ Google Sheets, quét sitemap website, và API Webhook push theo thời gian thực.
 
 ## Tính năng chính
 - **Bảo mật đăng nhập nội bộ**: Chặn toàn bộ truy cập trang chủ & API nếu chưa đăng nhập (session `HttpOnly` cookie, mã hóa mật khẩu `scrypt`, phân quyền `admin` / `staff`).
@@ -46,3 +46,68 @@ Hệ thống đã cấu hình sẵn 2 nguồn:
 ```bash
 npm test
 ```
+
+---
+
+## Triển khai Production lên Cloudflare (`quannguyens.id.vn`)
+
+Hệ thống chạy backend Express + `node:sqlite` (`data/qns.db`) ở cổng `3001`, đồng thời phục vụ frontend đã build trong `dist/` và chặn bot tìm kiếm qua `public/robots.txt` (`Disallow: /`).
+
+### Bước 1: Gỡ `quannguyens.id.vn` khỏi dự án cũ (`qnstech` trên Cloudflare Pages)
+1. Đăng nhập **Cloudflare Dashboard** → **Workers & Pages** → chọn project **`qnstech`**.
+2. Vào tab **Custom domains** → xóa cả `quannguyens.id.vn` và `www.quannguyens.id.vn`.
+
+### Bước 2: Dọn bản ghi DNS trên Cloudflare (Zone `quannguyens.id.vn`)
+1. Vào **DNS → Records** của domain `quannguyens.id.vn`.
+2. **Chỉ xóa 2 bản ghi `CNAME` đang trỏ về `qnstech.pages.dev`** (`quannguyens.id.vn` / `@` và `www`).
+3. **TUYỆT ĐỐI GIỮ NGUYÊN** các bản ghi Email đang hoạt động:
+   - `MX` → `mx92112.maychuemail.net`
+   - `CNAME mail` → `mail92112.maychuemail.com`
+   - (Và giữ nguyên mọi bản ghi `TXT` SPF/DKIM/DMARC nếu có.)
+
+### Bước 3: Build frontend & Cấu hình `.env` Production
+```bash
+npm install
+npm run build
+```
+Trong file `.env` trên máy chạy server, cập nhật:
+```env
+PORT=3001
+NODE_ENV=production
+APP_DOMAIN=quannguyens.id.vn
+APP_URL=https://quannguyens.id.vn
+```
+> **Lưu ý bảo mật Live DB (`data/qns.db`):** `seedInitialData()` chỉ tạo admin và `webhook_api_key` khi DB chưa có dữ liệu. Nếu bạn đã khởi tạo `data/qns.db` trước đó, **không đổi mật khẩu hay webhook key chỉ bằng cách sửa `.env`** — hãy đăng nhập Dashboard và đổi trực tiếp trên giao diện:
+> - Đổi mật khẩu Admin tại mục **Tài khoản & Bảo mật**.
+> - Xoay vòng Webhook Key tại mục **Đồng bộ & API → Tạo key mới** (`POST /api/sync/regenerate-key`).
+
+### Bước 4: Tạo & Chạy Cloudflare Tunnel riêng (`quan-ly-qns`)
+> **Cảnh báo quan trọng:** Nếu máy Windows đang chạy sẵn Windows Service `Cloudflared` (`C:\ProgramData\cloudflared\token`) cho dự án khác (ví dụ `nhacualand`), **tuyệt đối KHÔNG chạy `cloudflared service install` và KHÔNG ghi đè thư mục `C:\ProgramData\cloudflared\`**. Luôn dùng tunnel riêng với cờ `--config`.
+
+1. Tạo tunnel và trỏ DNS:
+   ```powershell
+   cloudflared tunnel login
+   cloudflared tunnel create quan-ly-qns
+   cloudflared tunnel route dns quan-ly-qns quannguyens.id.vn
+   cloudflared tunnel route dns quan-ly-qns www.quannguyens.id.vn
+   ```
+2. Sao chép `cloudflared-config.example.yml` thành `cloudflared-config.yml` (đã được `.gitignore` bỏ qua) và điền `<TUNNEL_UUID>` + đường dẫn credentials `.json` vừa sinh trong `C:\Users\<USER>\.cloudflared\`.
+3. Chạy bằng PM2 (khuyến nghị) để quản lý cả app Node.js (`qns-dashboard`) và tunnel (`qns-tunnel`) độc lập:
+   ```powershell
+   npm install -g pm2
+   pm2 start ecosystem.config.cjs
+   pm2 save
+   ```
+   *(Hoặc chạy thủ công: terminal 1 chạy `npm start`, terminal 2 chạy `cloudflared tunnel --config cloudflared-config.yml run quan-ly-qns`.)*
+
+### Bước 5: (Khuyến nghị) Bảo vệ lớp ngoài bằng Cloudflare Zero Trust Access
+1. Vào **Cloudflare Zero Trust → Access → Applications → Add an application → Self-hosted**.
+2. Gán domain `quannguyens.id.vn` và `www.quannguyens.id.vn`, đặt policy **Allow** theo Email quản trị viên (OTP).
+3. Tạo thêm application/policy **Bypass** (Allow Everyone) cho 2 đường dẫn sau để Webhook và Healthcheck hoạt động không bị chặn bởi màn hình Access OTP:
+   - `quannguyens.id.vn/api/sync/webhook`
+   - `quannguyens.id.vn/api/health`
+
+### Bước 6: Kiểm tra sau khi deploy
+- `https://quannguyens.id.vn/api/health` trả về `{"ok":true,"service":"quan-ly-qns",...}`.
+- `https://quannguyens.id.vn/robots.txt` trả về `User-agent: *` và `Disallow: /`.
+- Đăng nhập Dashboard và kiểm tra cookie `qns_session` có đủ cờ `HttpOnly`, `SameSite=Lax`, `Secure` (khi `NODE_ENV=production` qua HTTPS Cloudflare).

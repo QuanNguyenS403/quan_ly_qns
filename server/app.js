@@ -18,8 +18,18 @@ const SESSION_TTL_DAYS = 7;
 
 export function createApp(db) {
   const app = express();
+  app.set('trust proxy', 1);
   app.use(express.json({ limit: '15mb' }));
   app.use(cookieParser());
+
+  function getSessionCookieOptions(req) {
+    return {
+      httpOnly: true,
+      sameSite: 'lax',
+      secure: process.env.NODE_ENV === 'production' && req.secure,
+      path: '/',
+    };
+  }
 
   // Clean expired sessions occasionally
   function getSessionUser(req) {
@@ -87,11 +97,8 @@ export function createApp(db) {
     db.prepare("UPDATE users SET last_login_at = datetime('now') WHERE id = ?").run(user.id);
 
     res.cookie(SESSION_COOKIE, rawToken, {
-      httpOnly: true,
-      sameSite: 'lax',
-      secure: process.env.NODE_ENV === 'production' && req.secure,
+      ...getSessionCookieOptions(req),
       maxAge: SESSION_TTL_DAYS * 24 * 60 * 60 * 1000,
-      path: '/',
     });
 
     res.json({
@@ -104,7 +111,7 @@ export function createApp(db) {
     if (rawToken) {
       db.prepare('DELETE FROM sessions WHERE token_hash = ?').run(hashToken(rawToken));
     }
-    res.clearCookie(SESSION_COOKIE, { path: '/' });
+    res.clearCookie(SESSION_COOKIE, getSessionCookieOptions(req));
     res.json({ ok: true });
   });
 

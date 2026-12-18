@@ -1,6 +1,8 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
+import fs from 'node:fs';
 import http from 'node:http';
+import path from 'node:path';
 import * as XLSX from 'xlsx';
 import { createDatabase } from '../server/db.js';
 import { createApp } from '../server/app.js';
@@ -444,6 +446,50 @@ test('Sheet 1 multi-section ingestion (telegram_bot_2, Kế Toán, KOL, KOC, Hom
     const sheet1Notes = notesRes.data.notes.filter((n) => n.source === 'sheet1_sync');
     assert.equal(sheet1Notes.length, 5);
   } finally {
+    server.close();
+  }
+});
+
+test('Cloudflare proxy headers set and clear Secure session cookie in production and serve robots.txt', async () => {
+  const prevEnv = process.env.NODE_ENV;
+  process.env.NODE_ENV = 'production';
+  const { server, baseUrl } = await startTestServer();
+  try {
+    const login = await req(baseUrl, '/api/auth/login', {
+      method: 'POST',
+      headers: { 'X-Forwarded-Proto': 'https' },
+      body: { email: 'admin@quannguyens.com', password: process.env.ADMIN_PASSWORD || 'QnsAdmin@2026' },
+    });
+    assert.equal(login.status, 200);
+    assert.ok(login.setCookie, 'Expected Set-Cookie header on login');
+    assert.match(login.setCookie, /qns_session=/);
+    assert.match(login.setCookie, /HttpOnly/i);
+    assert.match(login.setCookie, /SameSite=Lax/i);
+    assert.match(login.setCookie, /Secure/i);
+
+    const cookie = login.setCookie.split(';')[0];
+    const logout = await req(baseUrl, '/api/auth/logout', {
+      method: 'POST',
+      cookie,
+      headers: { 'X-Forwarded-Proto': 'https' },
+    });
+    assert.equal(logout.status, 200);
+    assert.ok(logout.setCookie, 'Expected Set-Cookie header on logout');
+    assert.match(logout.setCookie, /qns_session=;/);
+    assert.match(logout.setCookie, /HttpOnly/i);
+    assert.match(logout.setCookie, /SameSite=Lax/i);
+    assert.match(logout.setCookie, /Secure/i);
+
+    const distRobots = path.join(process.cwd(), 'dist', 'robots.txt');
+    if (fs.existsSync(distRobots)) {
+      const robotsRes = await fetch(`${baseUrl}/robots.txt`);
+      assert.equal(robotsRes.status, 200);
+      const robotsText = await robotsRes.text();
+      assert.match(robotsText, /User-agent:\s*\*/);
+      assert.match(robotsText, /Disallow:\s*\//);
+    }
+  } finally {
+    process.env.NODE_ENV = prevEnv;
     server.close();
   }
 });

@@ -1,6 +1,7 @@
 node_modules/
 dist/
 .env
+cloudflared-config.yml
 data/*.db
 data/*.db-shm
 data/*.db-wal
