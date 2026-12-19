@@ -850,7 +850,9 @@ test('Stage 4: All 8 module groups APIs, cross-entity links, and viewer read-onl
     assert.equal((await req(baseUrl, '/api/vouchers', { cookie: adminCookie })).data.vouchers[0].code, 'QNS10');
     assert.equal((await req(baseUrl, '/api/studios', { cookie: adminCookie })).data.studios.length, 1);
     assert.ok((await req(baseUrl, '/api/brand', { cookie: adminCookie })).data.items.length >= 4);
-    assert.ok((await req(baseUrl, '/api/projects', { cookie: adminCookie })).data.projects.length >= 4);
+    const projectsCheck = (await req(baseUrl, '/api/projects', { cookie: adminCookie })).data.projects;
+    assert.ok(projectsCheck.length >= 3);
+    assert.equal(projectsCheck.some((p) => /shopify/i.test(`${p.slug} ${p.name} ${p.category}`)), false);
 
     // Creator profile joins jobs
     const crList = await req(baseUrl, '/api/creators?type=KOL', { cookie: adminCookie });
@@ -1211,13 +1213,89 @@ test('Google Service Account API v4: RS256 JWT, private sheet sync, 403 guidance
     });
     assert.equal(badSheetSig.status, 400);
 
-    // Delete SA file via admin API
+    // Multi-file upload (2+ files at once) preserves all accounts & reports partial file errors
+    const sampleSa2Json = JSON.stringify({
+      type: 'service_account',
+      project_id: 'qns-private-sheets-test-2',
+      private_key_id: 'key-id-456',
+      private_key: privateKey,
+      client_email: 'qns-sync-2@qns-private-sheets-test-2.iam.gserviceaccount.com',
+      client_id: '9876543210',
+      token_uri: 'https://oauth2.googleapis.com/token',
+    });
+    const batchRes = await req(baseUrl, '/api/sync/google-service-account', {
+      method: 'POST',
+      cookie: adminCookie,
+      body: {
+        items: [
+          { fileName: 'sa-1.json', jsonContent: sampleSaJson },
+          { fileName: 'sa-2.json', jsonContent: sampleSa2Json },
+          { fileName: 'broken.json', jsonContent: '{"not":"valid"}' },
+        ],
+      },
+    });
+    assert.equal(batchRes.status, 200);
+    assert.equal(batchRes.data.savedCount, 2);
+    assert.equal(batchRes.data.errors.length, 1);
+    assert.equal(batchRes.data.status.count, 2);
+    assert.equal(batchRes.data.status.accounts.length, 2);
+    assert.equal(JSON.stringify(batchRes.data).includes('BEGIN PRIVATE KEY'), false);
+
+    // Multi-account fallback in syncGoogleSheetSource: 1st account gets 403, 2nd account succeeds
+    const parsed2 = parseServiceAccountJson(sampleSa2Json);
+    const fallbackFetch = async (url, init = {}) => {
+      if (String(url).startsWith('https://oauth2.googleapis.com/token')) {
+        const params = new URLSearchParams(init.body);
+        const jwtParts = params.get('assertion').split('.');
+        const claims = JSON.parse(Buffer.from(jwtParts[1], 'base64url').toString('utf8'));
+        const tok = claims.iss === parsed2.client_email ? 'mock-sa2-token' : 'mock-sa1-token';
+        return new Response(JSON.stringify({ access_token: tok, expires_in: 3600 }), {
+          status: 200,
+          headers: { 'Content-Type': 'application/json' },
+        });
+      }
+      if (init.headers?.Authorization === 'Bearer mock-sa2-token') {
+        return new Response(
+          JSON.stringify({
+            properties: { title: 'QNS Main' },
+            sheets: [
+              {
+                properties: { title: 'Marketing' },
+                data: [{ rowData: [{ values: [{ formattedValue: 'Col_1' }, { formattedValue: 'Link' }] }, { values: [{ effectiveValue: { stringValue: 'Plan A' } }, { effectiveValue: { stringValue: 'https://example.com/plan' } }] }] }],
+              },
+            ],
+          }),
+          { status: 200, headers: { 'Content-Type': 'application/json' } }
+        );
+      }
+      return new Response(JSON.stringify({ error: { message: 'Forbidden' } }), { status: 403 });
+    };
+    const multiSync = await syncGoogleSheetSource(db, mainSrc, 'manual', {
+      credentials: [parsed, parsed2],
+      fetchFn: fallbackFetch,
+      allowPublicFallback: false,
+    });
+    assert.equal(multiSync.ok, true);
+    assert.ok(multiSync.message.includes(parsed2.client_email));
+
+    // Delete single SA account leaves the other intact
+    const delOneRes = await req(
+      baseUrl,
+      `/api/sync/google-service-account?email=${encodeURIComponent(parsed.client_email)}`,
+      { method: 'DELETE', cookie: adminCookie }
+    );
+    assert.equal(delOneRes.status, 200);
+    assert.equal(delOneRes.data.status.count, 1);
+    assert.equal(delOneRes.data.status.accounts[0].clientEmail, parsed2.client_email);
+
+    // Delete remaining SA file(s) via admin API
     const delRes = await req(baseUrl, '/api/sync/google-service-account', {
       method: 'DELETE',
       cookie: adminCookie,
     });
     assert.equal(delRes.status, 200);
     assert.equal(delRes.data.status.configured, false);
+    assert.equal(delRes.data.status.count, 0);
   } finally {
     server.close();
     deleteServiceAccountCredentialsFile({ keyPath: path.join(tmpDir, 'sa.json') });

@@ -181,7 +181,7 @@ export const NAV_GROUPS = [
         id: 'projects',
         path: '/website-du-an',
         label: 'Dự án',
-        description: 'Theo dõi website quannguyens.com, Shopify, chatbot và tiến độ việc liên quan.',
+        description: 'Theo dõi website quannguyens.com, landing page, chatbot và tiến độ việc liên quan.',
         icon: Globe,
       },
       {

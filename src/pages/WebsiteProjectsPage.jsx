@@ -112,7 +112,7 @@ export default function WebsiteProjectsPage() {
       <PageHeader
         groupLabel="Công việc"
         title="Website và dự án"
-        description="Theo dõi tiến độ website quannguyens.com, landing page, Shopify, chatbot AI và đẩy thẳng việc sang Checklist."
+        description="Theo dõi tiến độ website quannguyens.com, landing page, chatbot AI và đẩy thẳng việc sang Checklist."
         actions={
           canEdit && (
             <button

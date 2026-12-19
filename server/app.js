@@ -20,7 +20,7 @@ import {
   getServiceAccountStatus,
   saveServiceAccountCredentialsFile,
   deleteServiceAccountCredentialsFile,
-  loadServiceAccountCredentials,
+  loadAllServiceAccountCredentials,
   verifySheetAccessWithServiceAccount,
 } from './googleSheetsAuth.js';
 import { registerModuleRoutes } from './routesModules.js';
@@ -551,7 +551,7 @@ export function createApp(db) {
       { id: 'content', label: 'Nội dung và kênh', path: '/noi-dung-kenh', keywords: 'noi dung kenh fanpage instagram tiktok' },
       { id: 'brand', label: 'Thương hiệu', path: '/thuong-hieu', keywords: 'thuong hieu slogan dinh vi chat lieu' },
       { id: 'tasks', label: 'Checklist & Ghi chú', path: '/checklist-ghi-chu', keywords: 'cong viec checklist ghi chu qua han' },
-      { id: 'projects', label: 'Dự án', path: '/website-du-an', keywords: 'du an website chatbot shopify' },
+      { id: 'projects', label: 'Dự án', path: '/website-du-an', keywords: 'du an website landing page chatbot' },
       ...(isAdmin
         ? [
             { id: 'sync', label: 'Quản trị đồng bộ & nguồn', path: '/he-thong/nguon-dong-bo', keywords: 'dong bo google sheet sitemap loi' },
@@ -1387,26 +1387,78 @@ export function createApp(db) {
   });
 
   app.post('/api/sync/google-service-account', requireAuth, requireAdmin, (req, res) => {
-    const { jsonContent, base64 } = req.body || {};
+    const { jsonContent, base64, items } = req.body || {};
+
+    // Multi-file upload: items = [{ fileName, jsonContent }, ...]
+    if (Array.isArray(items) && items.length > 0) {
+      const savedEmails = [];
+      const errors = [];
+      let latestStatus = getServiceAccountStatus();
+
+      for (const item of items) {
+        const label = item?.fileName || 'file.json';
+        const payload = item?.jsonContent !== undefined ? item.jsonContent : item?.base64;
+        if (!payload) {
+          errors.push({ fileName: label, error: 'Tệp rỗng.' });
+          continue;
+        }
+        try {
+          const result = saveServiceAccountCredentialsFile(payload);
+          savedEmails.push(...(result.savedEmails || []));
+          latestStatus = getServiceAccountStatus();
+        } catch (err) {
+          errors.push({ fileName: label, error: err.message });
+        }
+      }
+
+      if (savedEmails.length === 0) {
+        return res.status(400).json({
+          error: errors.map((e) => `${e.fileName}: ${e.error}`).join(' | ') || 'Không có tệp Service Account hợp lệ.',
+          errors,
+        });
+      }
+
+      const uniqueEmails = [...new Set(savedEmails)];
+      writeAudit(req, 'configure', 'google_service_account', uniqueEmails.join(','), null, {
+        savedCount: uniqueEmails.length,
+        savedEmails: uniqueEmails,
+        errorCount: errors.length,
+      });
+      return res.json({
+        ok: true,
+        savedCount: uniqueEmails.length,
+        savedEmails: uniqueEmails,
+        errors,
+        status: latestStatus,
+      });
+    }
+
     const raw = jsonContent !== undefined ? jsonContent : base64;
     if (!raw) {
       return res.status(400).json({ error: 'Vui lòng cung cấp nội dung file JSON của Google Service Account.' });
     }
     try {
-      const status = saveServiceAccountCredentialsFile(raw);
-      writeAudit(req, 'configure', 'google_service_account', status.clientEmail, null, {
-        projectId: status.projectId,
-        clientEmail: status.clientEmail,
+      const result = saveServiceAccountCredentialsFile(raw);
+      const uniqueEmails = result.savedEmails || [result.clientEmail];
+      writeAudit(req, 'configure', 'google_service_account', uniqueEmails.join(','), null, {
+        projectId: result.projectId,
+        savedEmails: uniqueEmails,
       });
-      res.json({ ok: true, status });
+      res.json({
+        ok: true,
+        savedCount: uniqueEmails.length,
+        savedEmails: uniqueEmails,
+        errors: [],
+        status: getServiceAccountStatus(),
+      });
     } catch (err) {
       res.status(400).json({ error: err.message });
     }
   });
 
   app.post('/api/sync/google-service-account/test', requireAuth, requireAdmin, async (req, res) => {
-    const creds = loadServiceAccountCredentials();
-    if (!creds) {
+    const credsList = loadAllServiceAccountCredentials();
+    if (credsList.length === 0) {
       return res.status(400).json({
         error: 'Chưa cấu hình Google Service Account JSON. Hãy tải lên hoặc dán file JSON trước khi kiểm tra.',
       });
@@ -1414,8 +1466,25 @@ export function createApp(db) {
     const sources = db.prepare('SELECT * FROM sheet_sources ORDER BY id ASC').all();
     const checks = [];
     for (const src of sources) {
-      try {
-        const info = await verifySheetAccessWithServiceAccount(src.spreadsheet_id, creds);
+      let matched = null;
+      const deniedEmails = [];
+      let lastError = '';
+
+      for (const creds of credsList) {
+        try {
+          const info = await verifySheetAccessWithServiceAccount(src.spreadsheet_id, creds);
+          matched = { creds, info };
+          break;
+        } catch (err) {
+          if (err.status === 403 || err.status === 404) {
+            deniedEmails.push(creds.client_email);
+          } else {
+            lastError = `${creds.client_email}: ${err.message}`;
+          }
+        }
+      }
+
+      if (matched) {
         db.prepare('UPDATE sheet_sources SET auth_mode = ? WHERE spreadsheet_id = ?').run('service_account', src.spreadsheet_id);
         db.prepare("UPDATE sync_sources SET auth_mode = ?, updated_at = datetime('now') WHERE source_key = ?").run(
           'service_account',
@@ -1425,35 +1494,40 @@ export function createApp(db) {
           spreadsheetId: src.spreadsheet_id,
           name: src.name,
           ok: true,
-          title: info.title,
-          tabCount: info.tabNames.length,
-          tabNames: info.tabNames,
+          matchedEmail: matched.creds.client_email,
+          title: matched.info.title,
+          tabCount: matched.info.tabNames.length,
+          tabNames: matched.info.tabNames,
         });
-      } catch (err) {
+      } else {
         checks.push({
           spreadsheetId: src.spreadsheet_id,
           name: src.name,
           ok: false,
-          status: err.status || 0,
           error:
-            err.status === 403 || err.status === 404
-              ? `Chưa chia sẻ quyền Xem cho ${creds.client_email} (HTTP ${err.status})`
-              : err.message,
+            deniedEmails.length > 0
+              ? `Chưa chia sẻ quyền Xem cho ${deniedEmails.join(', ')}`
+              : lastError || 'Không thể kiểm tra quyền truy cập',
         });
       }
     }
     res.json({
       ok: checks.every((c) => c.ok),
-      clientEmail: creds.client_email,
-      projectId: creds.project_id,
+      clientEmail: credsList[0].client_email,
+      checkedEmails: credsList.map((c) => c.client_email),
+      projectId: credsList[0].project_id,
       checks,
     });
   });
 
   app.delete('/api/sync/google-service-account', requireAuth, requireAdmin, (req, res) => {
-    const result = deleteServiceAccountCredentialsFile();
-    writeAudit(req, 'delete', 'google_service_account', 'default', null, result);
-    res.json({ ok: true, ...result, status: getServiceAccountStatus() });
+    const clientEmail = (req.query.email || req.body?.clientEmail || '').toString().trim();
+    const result = deleteServiceAccountCredentialsFile(clientEmail ? { clientEmail } : {});
+    writeAudit(req, 'delete', 'google_service_account', clientEmail || 'all', null, {
+      removed: result.removed,
+      removedEmails: result.removedEmails,
+    });
+    res.json({ ok: true, ...result });
   });
 
   app.post('/api/sync/sheets', requireAuth, requireAdmin, async (req, res) => {

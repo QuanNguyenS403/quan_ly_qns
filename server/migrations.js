@@ -754,6 +754,25 @@ export function runMigrations(db, dbPath) {
       throw err;
     }
   }
+
+  if (!applied.has(3)) {
+    db.exec('BEGIN IMMEDIATE;');
+    try {
+      db.prepare(
+        `DELETE FROM tasks WHERE entity_type = 'project' AND entity_id IN (
+          SELECT CAST(id AS TEXT) FROM projects WHERE slug = 'shopify-theme-migration' OR LOWER(category) = 'shopify' OR LOWER(name) LIKE '%shopify%'
+        )`
+      ).run();
+      db.prepare(
+        "DELETE FROM projects WHERE slug = 'shopify-theme-migration' OR LOWER(category) = 'shopify' OR LOWER(name) LIKE '%shopify%'"
+      ).run();
+      db.prepare("INSERT INTO schema_migrations (version, name) VALUES (3, 'remove_shopify_project_data')").run();
+      db.exec('COMMIT;');
+    } catch (err) {
+      db.exec('ROLLBACK;');
+      throw err;
+    }
+  }
 }
 
 /**
@@ -1451,16 +1470,6 @@ export function backfillFromExistingData(db) {
       'https://quannguyens.com',
       'Cửa hàng trực tuyến chính thức tích hợp đặt hàng, VietQR / COD, voucher QNS10 và đồng bộ Google Sheet.',
       'Theo dõi tồn kho chuẩn 50 bộ/size (100 bộ/mẫu) và đồng bộ trạng thái đơn hàng.',
-    ],
-    [
-      'shopify-theme-migration',
-      'Chuyển đổi Landing Page sang Shopify Theme',
-      'shopify',
-      'todo',
-      '',
-      'https://quannguyens.com',
-      'Kế hoạch chuẩn hoá giao diện storefront và giỏ hàng sang nền tảng Shopify Theme.',
-      'Chốt cấu trúc trang sản phẩm, bảng size S/M và luồng thanh toán nội địa.',
     ],
     [
       'qns-ai-chatbot',

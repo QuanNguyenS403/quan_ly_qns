@@ -24,7 +24,7 @@ Dashboard quản trị nội bộ duy nhất cho thương hiệu đồ ngủ cao
 6. **Thương hiệu và website**:
    - **Thương hiệu** (`/thuong-hieu`): bản gốc định vị, slogan, đối tượng khách, bảng màu, chất liệu.
    - **Nội dung và kênh** (`/noi-dung-kenh`): bài đăng & caption Fanpage, Instagram, TikTok.
-   - **Website và dự án** (`/website-du-an`): website, landing page, chuyển Shopify theme, chatbot AI, đẩy việc sang Checklist.
+   - **Website và dự án** (`/website-du-an`): website, landing page, chatbot AI, đẩy việc sang Checklist.
 7. **Công việc**:
    - **Checklist và ghi chú** (`/checklist-ghi-chu`): kéo thả trạng thái việc và ghi chú tự do tách riêng.
 8. **Hệ thống (chỉ Quản trị viên)**:

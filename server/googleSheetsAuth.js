@@ -5,6 +5,7 @@ import path from 'node:path';
 export const SHEETS_READONLY_SCOPE = 'https://www.googleapis.com/auth/spreadsheets.readonly';
 const DEFAULT_TOKEN_URI = 'https://oauth2.googleapis.com/token';
 const DEFAULT_KEY_REL_PATH = path.join('secrets', 'google-service-account.json');
+const DEFAULT_MULTI_DIR_NAME = 'google-service-accounts';
 
 const tokenCache = new Map();
 
@@ -20,6 +21,19 @@ export function resolveDefaultServiceAccountPath(cwd = process.cwd()) {
   return path.resolve(cwd, DEFAULT_KEY_REL_PATH);
 }
 
+export function resolveServiceAccountsDir(options = {}) {
+  const baseKeyPath = options.keyPath || resolveDefaultServiceAccountPath(options.cwd || process.cwd());
+  return options.accountsDir || path.join(path.dirname(baseKeyPath), DEFAULT_MULTI_DIR_NAME);
+}
+
+function sanitizeAccountFilename(clientEmail) {
+  const safe = String(clientEmail || '')
+    .trim()
+    .toLowerCase()
+    .replace(/[^a-z0-9._-]+/g, '_');
+  return `${safe || 'service-account'}.json`;
+}
+
 export function parseServiceAccountJson(rawInput) {
   let obj = rawInput;
   if (typeof rawInput === 'string') {
@@ -28,7 +42,7 @@ export function parseServiceAccountJson(rawInput) {
       throw new Error('Nội dung JSON Service Account trống.');
     }
     let jsonText = trimmed;
-    if (!trimmed.startsWith('{')) {
+    if (!trimmed.startsWith('{') && !trimmed.startsWith('[')) {
       // Support base64-encoded JSON
       try {
         jsonText = Buffer.from(trimmed, 'base64').toString('utf8').trim();
@@ -79,19 +93,61 @@ export function parseServiceAccountJson(rawInput) {
   };
 }
 
-export function loadServiceAccountCredentials(options = {}) {
+export function parseServiceAccountEntries(rawInput) {
+  if (Array.isArray(rawInput)) {
+    if (rawInput.length === 0) {
+      throw new Error('Danh sách Service Account trống.');
+    }
+    return rawInput.map((item) => parseServiceAccountJson(item));
+  }
+  if (typeof rawInput === 'string') {
+    const trimmed = rawInput.trim();
+    if (!trimmed) {
+      throw new Error('Nội dung JSON Service Account trống.');
+    }
+    let decoded = trimmed;
+    if (!trimmed.startsWith('{') && !trimmed.startsWith('[')) {
+      try {
+        decoded = Buffer.from(trimmed, 'base64').toString('utf8').trim();
+      } catch {
+        // let parseServiceAccountJson report invalid JSON
+      }
+    }
+    if (decoded.startsWith('[')) {
+      let arr;
+      try {
+        arr = JSON.parse(decoded);
+      } catch {
+        throw new Error('Không thể phân tích cú pháp mảng JSON Service Account.');
+      }
+      if (!Array.isArray(arr) || arr.length === 0) {
+        throw new Error('Mảng JSON Service Account trống hoặc không hợp lệ.');
+      }
+      return arr.map((item) => parseServiceAccountJson(item));
+    }
+  }
+  return [parseServiceAccountJson(rawInput)];
+}
+
+export function loadAllServiceAccountCredentials(options = {}) {
   const cwd = options.cwd || process.cwd();
+  const byEmail = new Map();
+
+  const addCred = (cred, source, keyPath = null) => {
+    const key = cred.client_email.toLowerCase();
+    if (!byEmail.has(key)) {
+      byEmail.set(key, { ...cred, source, keyPath });
+    }
+  };
 
   const envJson = (process.env.GOOGLE_SERVICE_ACCOUNT_JSON || '').trim();
   if (envJson) {
     try {
-      return {
-        ...parseServiceAccountJson(envJson),
-        source: 'env_json',
-        keyPath: null,
-      };
+      for (const parsed of parseServiceAccountEntries(envJson)) {
+        addCred(parsed, 'env_json', null);
+      }
     } catch {
-      return null;
+      // ignore invalid env json
     }
   }
 
@@ -99,86 +155,182 @@ export function loadServiceAccountCredentials(options = {}) {
   const envKey = (process.env.GOOGLE_PRIVATE_KEY || '').trim();
   if (envEmail && envKey) {
     try {
-      return {
-        ...parseServiceAccountJson({
-          type: 'service_account',
-          client_email: envEmail,
-          private_key: envKey,
-          project_id: process.env.GOOGLE_PROJECT_ID || '',
-        }),
-        source: 'env_pair',
-        keyPath: null,
-      };
+      const parsed = parseServiceAccountJson({
+        type: 'service_account',
+        client_email: envEmail,
+        private_key: envKey,
+        project_id: process.env.GOOGLE_PROJECT_ID || '',
+      });
+      addCred(parsed, 'env_pair', null);
     } catch {
-      return null;
+      // ignore invalid env pair
     }
   }
 
-  const keyPath = options.keyPath || resolveDefaultServiceAccountPath(cwd);
-  if (keyPath && fs.existsSync(keyPath)) {
+  const accountsDir = resolveServiceAccountsDir(options);
+  if (accountsDir && fs.existsSync(accountsDir)) {
+    const files = fs
+      .readdirSync(accountsDir)
+      .filter((f) => f.toLowerCase().endsWith('.json'))
+      .sort();
+    for (const file of files) {
+      const fullPath = path.join(accountsDir, file);
+      try {
+        const raw = fs.readFileSync(fullPath, 'utf8');
+        const parsed = parseServiceAccountJson(raw);
+        addCred(parsed, 'file', fullPath);
+      } catch {
+        // skip unreadable or invalid files
+      }
+    }
+  }
+
+  const legacyPath = options.keyPath || resolveDefaultServiceAccountPath(cwd);
+  if (legacyPath && fs.existsSync(legacyPath)) {
     try {
-      const raw = fs.readFileSync(keyPath, 'utf8');
-      return {
-        ...parseServiceAccountJson(raw),
-        source: 'file',
-        keyPath,
-      };
+      const raw = fs.readFileSync(legacyPath, 'utf8');
+      const parsed = parseServiceAccountJson(raw);
+      addCred(parsed, 'file', legacyPath);
     } catch {
-      return null;
+      // ignore invalid legacy file
     }
   }
 
-  return null;
+  return [...byEmail.values()];
+}
+
+export function loadServiceAccountCredentials(options = {}) {
+  return loadAllServiceAccountCredentials(options)[0] || null;
 }
 
 export function getServiceAccountStatus(options = {}) {
-  const creds = loadServiceAccountCredentials(options);
+  const allCreds = loadAllServiceAccountCredentials(options);
   const resolvedPath = resolveDefaultServiceAccountPath(options.cwd || process.cwd());
-  if (!creds) {
+  const accounts = allCreds.map((c) => ({
+    clientEmail: c.client_email,
+    projectId: c.project_id,
+    privateKeyId: c.private_key_id,
+    source: c.source,
+    fileName: c.keyPath ? path.basename(c.keyPath) : null,
+    removable: c.source === 'file',
+  }));
+
+  if (allCreds.length === 0) {
     return {
       configured: false,
+      count: 0,
       source: null,
       clientEmail: '',
       projectId: '',
       privateKeyId: '',
       keyPath: resolvedPath,
+      accounts: [],
     };
   }
+
+  const primary = allCreds[0];
   return {
     configured: true,
-    source: creds.source,
-    clientEmail: creds.client_email,
-    projectId: creds.project_id,
-    privateKeyId: creds.private_key_id,
-    keyPath: creds.keyPath || resolvedPath,
+    count: allCreds.length,
+    source: primary.source,
+    clientEmail: primary.client_email,
+    projectId: primary.project_id,
+    privateKeyId: primary.private_key_id,
+    keyPath: primary.keyPath || resolvedPath,
+    accounts,
   };
 }
 
 export function saveServiceAccountCredentialsFile(rawInput, options = {}) {
-  const parsed = parseServiceAccountJson(rawInput);
-  const targetPath = options.keyPath || resolveDefaultServiceAccountPath(options.cwd || process.cwd());
-  fs.mkdirSync(path.dirname(targetPath), { recursive: true });
-  fs.writeFileSync(targetPath, JSON.stringify(parsed, null, 2), { encoding: 'utf8', mode: 0o600 });
+  const entries = parseServiceAccountEntries(rawInput);
+  const legacyPath = options.keyPath || resolveDefaultServiceAccountPath(options.cwd || process.cwd());
+  const accountsDir = resolveServiceAccountsDir(options);
+  fs.mkdirSync(accountsDir, { recursive: true });
+
+  // Check if legacy single file already belongs to one of the uploaded emails
+  let legacyEmail = '';
+  if (legacyPath && fs.existsSync(legacyPath)) {
+    try {
+      legacyEmail = parseServiceAccountJson(fs.readFileSync(legacyPath, 'utf8')).client_email.toLowerCase();
+    } catch {
+      legacyEmail = '';
+    }
+  }
+
+  const savedEmails = [];
+  for (const parsed of entries) {
+    const emailLower = parsed.client_email.toLowerCase();
+    const targetPath =
+      legacyEmail && legacyEmail === emailLower
+        ? legacyPath
+        : path.join(accountsDir, sanitizeAccountFilename(parsed.client_email));
+
+    fs.mkdirSync(path.dirname(targetPath), { recursive: true });
+    fs.writeFileSync(targetPath, JSON.stringify(parsed, null, 2), { encoding: 'utf8', mode: 0o600 });
+    savedEmails.push(parsed.client_email);
+  }
+
   clearServiceAccountTokenCache();
+  const status = getServiceAccountStatus(options);
   return {
-    configured: true,
-    source: 'file',
-    clientEmail: parsed.client_email,
-    projectId: parsed.project_id,
-    privateKeyId: parsed.private_key_id,
-    keyPath: targetPath,
+    ...status,
+    savedEmails,
+    savedCount: savedEmails.length,
   };
 }
 
 export function deleteServiceAccountCredentialsFile(options = {}) {
-  const targetPath = options.keyPath || resolveDefaultServiceAccountPath(options.cwd || process.cwd());
+  const cwd = options.cwd || process.cwd();
+  const legacyPath = options.keyPath || resolveDefaultServiceAccountPath(cwd);
+  const accountsDir = resolveServiceAccountsDir(options);
+  const targetEmail = options.clientEmail ? String(options.clientEmail).trim().toLowerCase() : '';
+
   let removed = false;
-  if (targetPath && fs.existsSync(targetPath)) {
-    fs.unlinkSync(targetPath);
-    removed = true;
+  const removedEmails = [];
+
+  if (legacyPath && fs.existsSync(legacyPath)) {
+    let matchesLegacy = !targetEmail;
+    let emailInLegacy = '';
+    try {
+      emailInLegacy = parseServiceAccountJson(fs.readFileSync(legacyPath, 'utf8')).client_email;
+      if (targetEmail && emailInLegacy.toLowerCase() === targetEmail) {
+        matchesLegacy = true;
+      }
+    } catch {
+      matchesLegacy = !targetEmail;
+    }
+    if (matchesLegacy) {
+      fs.unlinkSync(legacyPath);
+      removed = true;
+      if (emailInLegacy) removedEmails.push(emailInLegacy);
+    }
   }
+
+  if (accountsDir && fs.existsSync(accountsDir)) {
+    for (const file of fs.readdirSync(accountsDir).filter((f) => f.toLowerCase().endsWith('.json'))) {
+      const fullPath = path.join(accountsDir, file);
+      let emailInFile = '';
+      try {
+        emailInFile = parseServiceAccountJson(fs.readFileSync(fullPath, 'utf8')).client_email;
+      } catch {
+        emailInFile = '';
+      }
+      const matches = !targetEmail || emailInFile.toLowerCase() === targetEmail || file === sanitizeAccountFilename(targetEmail);
+      if (matches) {
+        fs.unlinkSync(fullPath);
+        removed = true;
+        if (emailInFile) removedEmails.push(emailInFile);
+      }
+    }
+  }
+
   clearServiceAccountTokenCache();
-  return { removed, keyPath: targetPath };
+  return {
+    removed,
+    removedEmails,
+    keyPath: legacyPath,
+    status: getServiceAccountStatus(options),
+  };
 }
 
 export function createServiceAccountJwtAssertion(

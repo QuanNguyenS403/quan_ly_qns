@@ -1,4 +1,4 @@
-import React, { useState, useEffect, useCallback } from 'react';
+import React, { useState, useEffect, useCallback, useRef } from 'react';
 import {
   RefreshCw,
   Globe,
@@ -44,7 +44,9 @@ export default function SystemSyncPage({ onSynced }) {
   const [savingSa, setSavingSa] = useState(false);
   const [testingSa, setTestingSa] = useState(false);
   const [saTestResult, setSaTestResult] = useState(null);
-  const [copiedEmail, setCopiedEmail] = useState(false);
+  const [copiedEmail, setCopiedEmail] = useState('');
+  const [isDraggingSa, setIsDraggingSa] = useState(false);
+  const saDragDepthRef = useRef(0);
   const [showAllMappings, setShowAllMappings] = useState(false);
 
   const load = useCallback(async () => {
@@ -149,6 +151,40 @@ export default function SystemSyncPage({ onSynced }) {
     setStatusMsg('Đã lưu cấu hình ngưỡng tồn kho và chu kỳ đồng bộ.');
   }
 
+  async function saveServiceAccountFiles(fileList) {
+    const files = Array.from(fileList || []);
+    if (files.length === 0) return;
+
+    setSavingSa(true);
+    setStatusMsg('');
+    try {
+      const items = await Promise.all(
+        files.map(async (file) => ({
+          fileName: file.name,
+          jsonContent: await file.text(),
+        }))
+      );
+      const res = await apiFetch('/api/sync/google-service-account', {
+        method: 'POST',
+        body: JSON.stringify({ items }),
+      });
+      setSaJsonText('');
+      setSaTestResult(null);
+      const errSuffix =
+        res.errors?.length > 0
+          ? ` (Bỏ qua ${res.errors.length} file lỗi: ${res.errors.map((x) => `${x.fileName}: ${x.error}`).join('; ')})`
+          : '';
+      setStatusMsg(
+        `Đã lưu ${res.savedCount} Service Account (${(res.savedEmails || []).join(', ')}). Hãy chia sẻ quyền Xem 2 Google Sheet cho email tương ứng rồi bấm Kiểm tra.${errSuffix}`
+      );
+      await load();
+    } catch (err) {
+      setStatusMsg(`Lỗi cấu hình Service Account: ${err.message}`);
+    } finally {
+      setSavingSa(false);
+    }
+  }
+
   async function saveServiceAccountRaw(rawJson) {
     setSavingSa(true);
     setStatusMsg('');
@@ -159,7 +195,9 @@ export default function SystemSyncPage({ onSynced }) {
       });
       setSaJsonText('');
       setSaTestResult(null);
-      setStatusMsg(`Đã lưu Google Service Account (${res.status?.clientEmail}). Hãy chia sẻ quyền Xem 2 Google Sheet cho email này rồi bấm Kiểm tra.`);
+      setStatusMsg(
+        `Đã lưu ${res.savedCount || 1} Service Account (${(res.savedEmails || [res.status?.clientEmail]).filter(Boolean).join(', ')}). Hãy chia sẻ quyền Xem 2 Google Sheet cho email này rồi bấm Kiểm tra.`
+      );
       await load();
     } catch (err) {
       setStatusMsg(`Lỗi cấu hình Service Account: ${err.message}`);
@@ -169,13 +207,48 @@ export default function SystemSyncPage({ onSynced }) {
   }
 
   async function handleUploadSaFile(e) {
-    const file = e.target.files?.[0];
-    if (!file) return;
+    const files = e.target.files;
+    if (!files || files.length === 0) return;
     try {
-      const text = await file.text();
-      await saveServiceAccountRaw(text);
+      await saveServiceAccountFiles(files);
     } finally {
       e.target.value = '';
+    }
+  }
+
+  function handleSaDragEnter(e) {
+    e.preventDefault();
+    e.stopPropagation();
+    saDragDepthRef.current += 1;
+    setIsDraggingSa(true);
+  }
+
+  function handleSaDragOver(e) {
+    e.preventDefault();
+    e.stopPropagation();
+    if (e.dataTransfer) {
+      e.dataTransfer.dropEffect = 'copy';
+    }
+    if (!isDraggingSa) setIsDraggingSa(true);
+  }
+
+  function handleSaDragLeave(e) {
+    e.preventDefault();
+    e.stopPropagation();
+    saDragDepthRef.current = Math.max(0, saDragDepthRef.current - 1);
+    if (saDragDepthRef.current === 0) {
+      setIsDraggingSa(false);
+    }
+  }
+
+  async function handleSaDrop(e) {
+    e.preventDefault();
+    e.stopPropagation();
+    saDragDepthRef.current = 0;
+    setIsDraggingSa(false);
+    const files = e.dataTransfer?.files;
+    if (files && files.length > 0) {
+      await saveServiceAccountFiles(files);
     }
   }
 
@@ -204,19 +277,23 @@ export default function SystemSyncPage({ onSynced }) {
     }
   }
 
-  async function handleDeleteSa() {
-    if (!confirm('Xóa file cấu hình Google Service Account hiện tại?')) return;
-    await apiFetch('/api/sync/google-service-account', { method: 'DELETE' });
+  async function handleDeleteSa(clientEmail = '') {
+    const msg = clientEmail
+      ? `Xóa Service Account "${clientEmail}"?`
+      : 'Xóa toàn bộ cấu hình Google Service Account hiện tại?';
+    if (!confirm(msg)) return;
+    const qs = clientEmail ? `?email=${encodeURIComponent(clientEmail)}` : '';
+    await apiFetch(`/api/sync/google-service-account${qs}`, { method: 'DELETE' });
     setSaTestResult(null);
-    setStatusMsg('Đã xóa cấu hình Google Service Account.');
+    setStatusMsg(clientEmail ? `Đã xóa Service Account ${clientEmail}.` : 'Đã xóa toàn bộ cấu hình Google Service Account.');
     await load();
   }
 
   function copySaEmail(email) {
     if (!email) return;
     navigator.clipboard.writeText(email);
-    setCopiedEmail(true);
-    setTimeout(() => setCopiedEmail(false), 1800);
+    setCopiedEmail(email);
+    setTimeout(() => setCopiedEmail(''), 1800);
   }
 
   if (loading && !syncData) return <LoadingSkeleton rows={5} />;
@@ -438,37 +515,40 @@ export default function SystemSyncPage({ onSynced }) {
       {subTab === 'config' && (
         <div className="space-y-5">
           {/* Google Service Account */}
-          <div className="qns-card p-5 space-y-4 text-xs">
+          <div
+            onDragEnter={handleSaDragEnter}
+            onDragOver={handleSaDragOver}
+            onDragLeave={handleSaDragLeave}
+            onDrop={handleSaDrop}
+            className={`qns-card p-5 space-y-4 text-xs transition-colors ${
+              isDraggingSa ? 'border-amber-400 bg-amber-400/10 ring-2 ring-amber-400/30' : ''
+            }`}
+          >
             <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3">
               <div className="flex items-center gap-2">
                 <ShieldCheck className={`w-4 h-4 ${syncData?.serviceAccount?.configured ? 'text-emerald-400' : 'text-amber-300'}`} />
                 <div>
                   <h2 className="text-sm font-semibold text-white">Kết nối API v4 cho Google Sheet riêng tư (Service Account JSON)</h2>
-                  <p className="text-slate-400">Đọc dữ liệu 1 chiều từ Google Sheet chế độ Giới hạn người truy cập (Restricted).</p>
+                  <p className="text-slate-400">Đọc dữ liệu 1 chiều từ Google Sheet chế độ Giới hạn người truy cập (Restricted). Hỗ trợ nhiều file key.</p>
                 </div>
               </div>
               <StatusBadge
                 code={syncData?.serviceAccount?.configured ? 'success' : 'pending'}
-                label={syncData?.serviceAccount?.configured ? 'Đã cấu hình Service Account' : 'Chưa cấu hình'}
+                label={
+                  syncData?.serviceAccount?.configured
+                    ? (syncData.serviceAccount.count || 1) > 1
+                      ? `Đã cấu hình (${syncData.serviceAccount.count} tài khoản)`
+                      : 'Đã cấu hình Service Account'
+                    : 'Chưa cấu hình'
+                }
               />
             </div>
 
             {syncData?.serviceAccount?.configured ? (
               <div className="p-3.5 rounded-xl bg-[#0b0d12] border border-white/10 space-y-3">
                 <div className="flex flex-wrap items-center justify-between gap-2">
-                  <div className="space-y-1">
-                    <div className="text-slate-400">Email Service Account (quyền Người xem trên Google Sheet):</div>
-                    <div className="flex flex-wrap items-center gap-2">
-                      <code className="text-emerald-300 font-mono break-all">{syncData.serviceAccount.clientEmail}</code>
-                      <button
-                        type="button"
-                        onClick={() => copySaEmail(syncData.serviceAccount.clientEmail)}
-                        className="px-2.5 py-1 rounded-lg bg-white/10 hover:bg-white/15 text-white inline-flex items-center gap-1 cursor-pointer"
-                      >
-                        {copiedEmail ? <Check className="w-3.5 h-3.5 text-emerald-300" /> : <Copy className="w-3.5 h-3.5" />}
-                        {copiedEmail ? 'Đã chép' : 'Sao chép'}
-                      </button>
-                    </div>
+                  <div className="text-slate-400">
+                    Danh sách Email Service Account (cấp quyền <strong className="text-slate-200">Người xem</strong> trên Google Sheet tương ứng):
                   </div>
                   <div className="flex flex-wrap items-center gap-2">
                     <button
@@ -480,16 +560,53 @@ export default function SystemSyncPage({ onSynced }) {
                       <RefreshCw className={`w-3.5 h-3.5 ${testingSa ? 'animate-spin' : ''}`} />
                       {testingSa ? 'Đang kiểm tra...' : 'Kiểm tra quyền 2 Sheet'}
                     </button>
-                    {syncData.serviceAccount.source === 'file' && (
+                    {(syncData.serviceAccount.accounts || []).some((a) => a.removable) && (
                       <button
                         type="button"
-                        onClick={handleDeleteSa}
+                        onClick={() => handleDeleteSa('')}
                         className="px-3 py-2 rounded-xl bg-rose-500/15 hover:bg-rose-500/25 text-rose-300 inline-flex items-center gap-1 cursor-pointer"
                       >
-                        <Trash2 className="w-3.5 h-3.5" /> Xóa key
+                        <Trash2 className="w-3.5 h-3.5" />
+                        {(syncData.serviceAccount.accounts || []).length > 1 ? 'Xóa tất cả' : 'Xóa key'}
                       </button>
                     )}
                   </div>
+                </div>
+
+                <div className="space-y-2">
+                  {(syncData.serviceAccount.accounts?.length
+                    ? syncData.serviceAccount.accounts
+                    : [{ clientEmail: syncData.serviceAccount.clientEmail, projectId: syncData.serviceAccount.projectId, removable: syncData.serviceAccount.source === 'file' }]
+                  ).map((acc) => (
+                    <div key={acc.clientEmail} className="flex flex-wrap items-center justify-between gap-2 p-2.5 rounded-lg bg-white/[0.03] border border-white/10">
+                      <div className="min-w-0 space-y-0.5">
+                        <div className="flex flex-wrap items-center gap-2">
+                          <code className="text-emerald-300 font-mono break-all">{acc.clientEmail}</code>
+                          {acc.projectId && <span className="text-slate-400 font-mono">({acc.projectId})</span>}
+                        </div>
+                      </div>
+                      <div className="flex items-center gap-1.5 shrink-0">
+                        <button
+                          type="button"
+                          onClick={() => copySaEmail(acc.clientEmail)}
+                          className="px-2.5 py-1 rounded-lg bg-white/10 hover:bg-white/15 text-white inline-flex items-center gap-1 cursor-pointer"
+                        >
+                          {copiedEmail === acc.clientEmail ? <Check className="w-3.5 h-3.5 text-emerald-300" /> : <Copy className="w-3.5 h-3.5" />}
+                          {copiedEmail === acc.clientEmail ? 'Đã chép' : 'Sao chép'}
+                        </button>
+                        {acc.removable && (
+                          <button
+                            type="button"
+                            onClick={() => handleDeleteSa(acc.clientEmail)}
+                            title={`Xóa ${acc.clientEmail}`}
+                            className="px-2 py-1 rounded-lg bg-rose-500/15 hover:bg-rose-500/25 text-rose-300 inline-flex items-center gap-1 cursor-pointer"
+                          >
+                            <Trash2 className="w-3.5 h-3.5" />
+                          </button>
+                        )}
+                      </div>
+                    </div>
+                  ))}
                 </div>
 
                 {saTestResult?.checks && (
@@ -500,7 +617,9 @@ export default function SystemSyncPage({ onSynced }) {
                           <span>{c.name}</span>
                           <StatusBadge code={c.ok ? 'success' : 'error'} label={c.ok ? 'Đã kết nối' : 'Chưa có quyền'} />
                         </div>
-                        <div className="text-slate-300 mt-1">{c.ok ? `${c.title} · ${c.tabCount} tabs` : c.error}</div>
+                        <div className="text-slate-300 mt-1">
+                          {c.ok ? `${c.title} · ${c.tabCount} tabs${c.matchedEmail ? ` (${c.matchedEmail})` : ''}` : c.error}
+                        </div>
                       </div>
                     ))}
                   </div>
@@ -508,18 +627,33 @@ export default function SystemSyncPage({ onSynced }) {
               </div>
             ) : null}
 
-            <div className="grid grid-cols-1 lg:grid-cols-3 gap-3 items-start">
-              <label className="px-4 py-2.5 rounded-xl bg-white/10 hover:bg-white/15 text-white font-semibold cursor-pointer inline-flex items-center justify-center gap-2">
-                <KeyRound className="w-4 h-4 text-amber-300" />
-                {savingSa ? 'Đang lưu...' : 'Tải lên Service Account (.json)'}
-                <input type="file" accept=".json,application/json" onChange={handleUploadSaFile} className="hidden" />
+            <div className="grid grid-cols-1 lg:grid-cols-3 gap-3 items-stretch">
+              <label
+                className={`px-4 py-3 rounded-xl border-2 border-dashed cursor-pointer flex flex-col items-center justify-center text-center gap-1 transition-colors ${
+                  isDraggingSa
+                    ? 'border-amber-400 bg-amber-400/15 text-amber-200'
+                    : 'border-white/20 bg-white/[0.03] hover:border-amber-400/60 hover:bg-white/[0.06] text-white'
+                }`}
+              >
+                <div className="inline-flex items-center gap-2 font-semibold">
+                  <KeyRound className="w-4 h-4 text-amber-300 shrink-0" />
+                  {savingSa
+                    ? 'Đang tải & lưu các file...'
+                    : isDraggingSa
+                      ? 'Thả file .json vào đây ngay'
+                      : 'Tải lên hoặc kéo thả file .json'}
+                </div>
+                <span className="text-[11px] text-slate-400">
+                  Hỗ trợ chọn hoặc kéo thả cùng lúc 2+ file Service Account (.json)
+                </span>
+                <input type="file" accept=".json,application/json" multiple onChange={handleUploadSaFile} className="hidden" />
               </label>
               <form onSubmit={handleSaveSaPaste} className="lg:col-span-2 flex flex-col sm:flex-row gap-2">
                 <textarea
                   rows={2}
                   value={saJsonText}
                   onChange={(e) => setSaJsonText(e.target.value)}
-                  placeholder='Dán JSON Service Account {"type":"service_account",...} vào đây...'
+                  placeholder='Hoặc dán JSON Service Account {"type":"service_account",...} hoặc mảng [{...},{...}] vào đây...'
                   className="qns-input flex-1 px-3 py-2 font-mono"
                 />
                 <button type="submit" disabled={savingSa || !saJsonText.trim()} className="px-4 py-2 rounded-xl bg-amber-400 hover:bg-amber-300 text-slate-950 font-semibold cursor-pointer disabled:opacity-50 shrink-0">
@@ -632,20 +766,25 @@ export default function SystemSyncPage({ onSynced }) {
           </div>
 
           {activeTab && (
-            <div className="overflow-x-auto max-h-[420px] border border-white/10 rounded-xl">
-              <table className="w-full text-left text-xs">
-                <thead className="bg-white/5 text-slate-200 sticky top-0">
+            <div className="overflow-auto max-h-[420px] border border-white/10 rounded-xl relative bg-[#12151c]">
+              <table className="w-full text-left text-xs border-separate border-spacing-0">
+                <thead className="bg-[#171b24] text-slate-200 sticky top-0 z-20">
                   <tr>
                     {activeTab.headers.map((h, i) => (
-                      <th key={i} className="p-2.5 font-medium whitespace-nowrap">{h}</th>
+                      <th
+                        key={i}
+                        className="sticky top-0 z-20 bg-[#171b24] border-b border-white/15 px-3 py-2.5 font-semibold whitespace-nowrap"
+                      >
+                        {h}
+                      </th>
                     ))}
                   </tr>
                 </thead>
-                <tbody className="divide-y divide-white/5">
+                <tbody>
                   {activeTab.rows.slice(0, 50).map((row, rIdx) => (
-                    <tr key={rIdx} className="hover:bg-white/[0.02]">
+                    <tr key={rIdx} className="hover:bg-white/[0.03]">
                       {activeTab.headers.map((h, cIdx) => (
-                        <td key={cIdx} className="p-2.5 text-slate-300 max-w-xs truncate">
+                        <td key={cIdx} className="px-3 py-2.5 text-slate-300 max-w-xs truncate border-b border-white/5">
                           {row[h] !== null && row[h] !== undefined ? String(row[h]) : '—'}
                         </td>
                       ))}

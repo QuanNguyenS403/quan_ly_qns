@@ -11,7 +11,7 @@ import {
 } from './migrations.js';
 import { findTabMapping, resolveFieldFromRow, analyzeTabCoverage } from './sheetMapping.js';
 import {
-  loadServiceAccountCredentials,
+  loadAllServiceAccountCredentials,
   fetchSpreadsheetTabsWithServiceAccount,
 } from './googleSheetsAuth.js';
 
@@ -1307,34 +1307,48 @@ function recordSyncSuccess(db, sourceId, sourceType, summaryPrefix, ingestResult
 
 export async function syncGoogleSheetSource(db, source, triggerType = 'manual', options = {}) {
   const fetchFn = options.fetchFn || fetch;
-  const creds = options.credentials !== undefined ? options.credentials : loadServiceAccountCredentials();
+  const credsList =
+    options.credentials !== undefined
+      ? (Array.isArray(options.credentials) ? options.credentials : options.credentials ? [options.credentials] : [])
+      : loadAllServiceAccountCredentials();
   let serviceAccountDeniedMsg = '';
 
-  // 1. Preferred for Private/Restricted Google Sheets: Service Account (OAuth2 JWT -> Google Sheets API v4)
-  if (creds) {
-    try {
-      const apiData = await fetchSpreadsheetTabsWithServiceAccount(source.spreadsheet_id, creds, { fetchFn });
-      updateSourceAuthMode(db, source.spreadsheet_id, 'service_account');
-      const ingestRes = ingestTabsAoa(db, source.spreadsheet_id, apiData.tabs, triggerType);
-      return recordSyncSuccess(
-        db,
-        source.spreadsheet_id,
-        'google_sheets_service_account',
-        'Đã đồng bộ (Service Account API v4)',
-        ingestRes
-      );
-    } catch (saErr) {
-      const status = saErr?.status || 0;
-      if (status === 403 || status === 404) {
-        serviceAccountDeniedMsg = `HTTP ${status}: Tài khoản dịch vụ (${creds.client_email}) chưa được cấp quyền Xem trên Google Sheet này. Mở Google Sheet -> Chia sẻ -> thêm ${creds.client_email} với quyền Người xem (Viewer).`;
-      } else {
-        serviceAccountDeniedMsg = `Lỗi Service Account API v4: ${saErr?.message || 'Không thể kết nối'}`;
+  // 1. Preferred for Private/Restricted Google Sheets: try all configured Service Accounts (OAuth2 JWT -> Google Sheets API v4)
+  if (credsList.length > 0) {
+    const deniedEmails = [];
+    const otherErrors = [];
+    for (const creds of credsList) {
+      try {
+        const apiData = await fetchSpreadsheetTabsWithServiceAccount(source.spreadsheet_id, creds, { fetchFn });
+        updateSourceAuthMode(db, source.spreadsheet_id, 'service_account');
+        const ingestRes = ingestTabsAoa(db, source.spreadsheet_id, apiData.tabs, triggerType);
+        return recordSyncSuccess(
+          db,
+          source.spreadsheet_id,
+          'google_sheets_service_account',
+          `Đã đồng bộ (Service Account API v4: ${creds.client_email})`,
+          ingestRes
+        );
+      } catch (saErr) {
+        const status = saErr?.status || 0;
+        if (status === 403 || status === 404) {
+          deniedEmails.push(creds.client_email);
+        } else {
+          otherErrors.push(`${creds.client_email}: ${saErr?.message || `HTTP ${status}`}`);
+        }
       }
-      if (options.allowPublicFallback === false) {
-        const statusLabel = status === 401 || status === 403 ? 'unauthorized' : 'error';
-        recordSyncFailure(db, source.spreadsheet_id, triggerType, statusLabel, serviceAccountDeniedMsg);
-        return { ok: false, spreadsheetId: source.spreadsheet_id, status: statusLabel, message: serviceAccountDeniedMsg };
-      }
+    }
+
+    if (deniedEmails.length > 0) {
+      serviceAccountDeniedMsg = `HTTP 403: Tài khoản dịch vụ (${deniedEmails.join(', ')}) chưa được cấp quyền Xem trên Google Sheet này. Mở Google Sheet -> Chia sẻ -> thêm email trên với quyền Người xem (Viewer).`;
+    } else if (otherErrors.length > 0) {
+      serviceAccountDeniedMsg = `Lỗi Service Account API v4: ${otherErrors.join(' | ')}`;
+    }
+
+    if (options.allowPublicFallback === false) {
+      const statusLabel = deniedEmails.length > 0 ? 'unauthorized' : 'error';
+      recordSyncFailure(db, source.spreadsheet_id, triggerType, statusLabel, serviceAccountDeniedMsg);
+      return { ok: false, spreadsheetId: source.spreadsheet_id, status: statusLabel, message: serviceAccountDeniedMsg };
     }
   }
 

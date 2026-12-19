@@ -30,10 +30,50 @@ function SidebarContent({ user, collapsed, onToggleCollapse, onCloseMobile, onLo
   const visibleGroups = NAV_GROUPS.filter((g) => !g.adminOnly || isAdmin);
   const { group: activeGroup } = findNavByPath(location.pathname, location.search);
 
-  const [openGroupId, setOpenGroupId] = useState(activeGroup?.id || 'today');
+  const groupStorageKey = `qns_sidebar_open_groups_${user?.id || 'default'}`;
+  const [openGroupIds, setOpenGroupIds] = useState(() => {
+    const initial = activeGroup?.id ? [activeGroup.id] : ['today'];
+    try {
+      const saved = localStorage.getItem(groupStorageKey);
+      if (saved) {
+        const parsed = JSON.parse(saved);
+        if (Array.isArray(parsed)) {
+          return activeGroup?.id && !parsed.includes(activeGroup.id)
+            ? [...parsed, activeGroup.id]
+            : parsed;
+        }
+      }
+    } catch {
+      // ignore
+    }
+    return initial;
+  });
+
   useEffect(() => {
-    if (activeGroup?.id) setOpenGroupId(activeGroup.id);
-  }, [activeGroup?.id]);
+    if (!activeGroup?.id) return;
+    setOpenGroupIds((prev) => {
+      if (prev.includes(activeGroup.id)) return prev;
+      const next = [...prev, activeGroup.id];
+      try {
+        localStorage.setItem(groupStorageKey, JSON.stringify(next));
+      } catch {
+        // ignore
+      }
+      return next;
+    });
+  }, [activeGroup?.id, groupStorageKey]);
+
+  function toggleGroup(groupId) {
+    setOpenGroupIds((prev) => {
+      const next = prev.includes(groupId) ? prev.filter((id) => id !== groupId) : [...prev, groupId];
+      try {
+        localStorage.setItem(groupStorageKey, JSON.stringify(next));
+      } catch {
+        // ignore
+      }
+      return next;
+    });
+  }
 
   const pinStorageKey = `qns_pins_${user?.id || 'default'}`;
   const [pinnedIds, setPinnedIds] = useState(() => {
@@ -115,12 +155,12 @@ function SidebarContent({ user, collapsed, onToggleCollapse, onCloseMobile, onLo
 
         {/* Pinned shortcuts (max 3 per user) */}
         {!collapsed && pinnedItems.length > 0 && (
-          <div className="space-y-1 pb-2 border-b border-white/10">
-            <div className="px-2 text-[11px] font-semibold text-slate-400 uppercase tracking-wider flex items-center justify-between">
+          <div className="space-y-1.5 pb-2.5 border-b border-white/10">
+            <div className="px-2.5 text-xs font-semibold text-slate-400 uppercase tracking-wider flex items-center justify-between">
               <span>Lối tắt đã ghim</span>
-              <span className="text-[10px] text-slate-500">{pinnedItems.length}/3</span>
+              <span className="text-[11px] text-slate-500">{pinnedItems.length}/3</span>
             </div>
-            <div className="space-y-0.5">
+            <div className="space-y-1">
               {pinnedItems.map((item) => {
                 const Icon = item.icon;
                 const active = isItemActive(item, location.pathname, location.search);
@@ -129,14 +169,14 @@ function SidebarContent({ user, collapsed, onToggleCollapse, onCloseMobile, onLo
                     key={`pin-${item.id}`}
                     to={item.path}
                     onClick={() => onCloseMobile?.()}
-                    className={`flex items-center justify-between gap-2 px-2.5 py-1.5 rounded-lg text-xs transition ${
+                    className={`flex items-center justify-between gap-2 px-3 py-2 min-h-[40px] rounded-xl text-sm transition ${
                       active
                         ? 'bg-amber-400/15 text-amber-300 font-semibold'
                         : 'text-slate-300 hover:bg-white/5 hover:text-white'
                     }`}
                   >
-                    <span className="flex items-center gap-2 min-w-0">
-                      <Icon className="w-3.5 h-3.5 shrink-0 text-amber-300" />
+                    <span className="flex items-center gap-2.5 min-w-0">
+                      <Icon className="w-4 h-4 shrink-0 text-amber-300" />
                       <span className="truncate">{item.label}</span>
                     </span>
                     <button
@@ -144,9 +184,9 @@ function SidebarContent({ user, collapsed, onToggleCollapse, onCloseMobile, onLo
                       onClick={(e) => togglePin(e, item.id)}
                       title="Bỏ ghim lối tắt"
                       aria-label={`Bỏ ghim ${item.label}`}
-                      className="text-amber-300 hover:text-rose-300 p-0.5 cursor-pointer"
+                      className="text-amber-300 hover:text-rose-300 p-1 cursor-pointer"
                     >
-                      <Pin className="w-3 h-3 fill-current" />
+                      <Pin className="w-3.5 h-3.5 fill-current" />
                     </button>
                   </Link>
                 );
@@ -155,34 +195,34 @@ function SidebarContent({ user, collapsed, onToggleCollapse, onCloseMobile, onLo
           </div>
         )}
 
-        {/* Accordion 6 Business Entry Points + Footer Admin */}
-        <nav aria-label="Điều hướng chính" className="space-y-1.5">
+        {/* Manual-collapse group navigation + Footer Admin */}
+        <nav aria-label="Điều hướng chính" className="space-y-2">
           {visibleGroups.map((group) => {
-            const isExpanded = collapsed || openGroupId === group.id;
+            const isExpanded = collapsed || openGroupIds.includes(group.id);
             const hasActive = group.items.some((it) => isItemActive(it, location.pathname, location.search));
             return (
               <div
                 key={group.id}
-                className={group.isFooterGroup ? 'pt-2 mt-2 border-t border-white/10 space-y-1' : 'space-y-0.5'}
+                className={group.isFooterGroup ? 'pt-2.5 mt-2.5 border-t border-white/10 space-y-1' : 'space-y-1'}
               >
                 {!collapsed && (
                   <button
                     type="button"
-                    onClick={() => setOpenGroupId((prev) => (prev === group.id ? '' : group.id))}
+                    onClick={() => toggleGroup(group.id)}
                     aria-expanded={isExpanded}
-                    className={`w-full flex items-center justify-between px-2.5 py-1.5 rounded-lg text-xs font-semibold tracking-wide transition cursor-pointer ${
-                      hasActive ? 'text-amber-300 bg-white/[0.04]' : 'text-slate-300 hover:text-white hover:bg-white/[0.03]'
+                    className={`w-full flex items-center justify-between px-3 py-2.5 min-h-[42px] rounded-xl text-sm font-semibold tracking-wide transition cursor-pointer ${
+                      hasActive ? 'text-amber-300 bg-white/[0.04]' : 'text-slate-200 hover:text-white hover:bg-white/[0.04]'
                     }`}
                   >
                     <span>{group.label}</span>
                     <ChevronDown
-                      className={`w-3.5 h-3.5 transition-transform ${isExpanded ? 'rotate-180 text-amber-300' : 'text-slate-400'}`}
+                      className={`w-4 h-4 transition-transform ${isExpanded ? 'rotate-180 text-amber-300' : 'text-slate-400'}`}
                     />
                   </button>
                 )}
 
                 {isExpanded && (
-                  <div className="space-y-0.5 pl-1">
+                  <div className="space-y-1 pl-1.5">
                     {group.items.map((item) => {
                       const Icon = item.icon;
                       const active = isItemActive(item, location.pathname, location.search);
@@ -193,7 +233,7 @@ function SidebarContent({ user, collapsed, onToggleCollapse, onCloseMobile, onLo
                             to={item.path}
                             onClick={() => onCloseMobile?.()}
                             title={collapsed ? item.label : undefined}
-                            className={`flex-1 min-w-0 flex items-center gap-2.5 px-2.5 py-2 min-h-[40px] sm:min-h-[34px] rounded-xl text-xs font-medium transition ${
+                            className={`flex-1 min-w-0 flex items-center gap-3 px-3 py-2.5 min-h-[44px] sm:min-h-[42px] rounded-xl text-sm font-medium transition ${
                               collapsed ? 'justify-center px-2' : ''
                             } ${
                               active
@@ -201,7 +241,7 @@ function SidebarContent({ user, collapsed, onToggleCollapse, onCloseMobile, onLo
                                 : 'text-slate-200 hover:bg-white/5 hover:text-white border border-transparent'
                             }`}
                           >
-                            <Icon className="w-4 h-4 shrink-0" />
+                            <Icon className="w-[18px] h-[18px] shrink-0" />
                             {!collapsed && <span className="truncate">{item.label}</span>}
                           </Link>
                           {!collapsed && (
@@ -210,13 +250,13 @@ function SidebarContent({ user, collapsed, onToggleCollapse, onCloseMobile, onLo
                               onClick={(e) => togglePin(e, item.id)}
                               title={isPinned ? 'Bỏ ghim' : 'Ghim lối tắt (tối đa 3)'}
                               aria-label={isPinned ? `Bỏ ghim ${item.label}` : `Ghim ${item.label}`}
-                              className={`p-1 rounded-md transition cursor-pointer ${
+                              className={`p-1.5 rounded-lg transition cursor-pointer ${
                                 isPinned
                                   ? 'text-amber-300 opacity-100'
                                   : 'text-slate-500 opacity-0 group-hover:opacity-100 hover:text-amber-300'
                               }`}
                             >
-                              <Pin className={`w-3 h-3 ${isPinned ? 'fill-current' : ''}`} />
+                              <Pin className={`w-3.5 h-3.5 ${isPinned ? 'fill-current' : ''}`} />
                             </button>
                           )}
                         </div>
@@ -299,8 +339,8 @@ export default function Sidebar({
   return (
     <>
       <aside
-        className={`hidden lg:flex lg:flex-col border-r border-white/10 bg-[#0f1218] p-3 shrink-0 sticky top-0 h-screen transition-all duration-200 ${
-          collapsed ? 'lg:w-[72px]' : 'lg:w-[232px]'
+        className={`hidden lg:flex lg:flex-col border-r border-white/10 bg-[#0f1218] p-3.5 shrink-0 sticky top-0 h-screen transition-all duration-200 ${
+          collapsed ? 'lg:w-[76px]' : 'lg:w-[276px]'
         }`}
       >
         <SidebarContent
@@ -318,7 +358,7 @@ export default function Sidebar({
             if (e.target === e.currentTarget) onCloseMobile();
           }}
         >
-          <div className="w-72 max-w-[85vw] bg-[#0f1218] border-r border-white/10 p-4 h-full">
+          <div className="w-80 max-w-[88vw] bg-[#0f1218] border-r border-white/10 p-4 h-full">
             <SidebarContent
               user={user}
               collapsed={false}

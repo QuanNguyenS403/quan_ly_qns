@@ -14,7 +14,7 @@
 | **Sheet 2** (`SHEET_ID_OPERATIONS`) — QNS Sản phẩm Pyjama & Đơn hàng | Đã đồng bộ (`2026-12-19 05:29:17`) | 3 tabs, tổng 18 dòng (`3` SP + `7` đơn + `8` dòng chi tiết SP) | Đã đổ vào `products`, `orders`, `order_items`, `customers`, nhưng thiếu FK, `upsertOrder` ghi đè sửa tay. |
 | **Sitemap `quannguyens.com/sitemap.xml`** | Đã đồng bộ | 3 sản phẩm nguồn `website` (`mary-set`, `yellow-set`, `pink-set`) | Chưa có giá, tồn kho, mô tả; cần gắn nhãn *"cần bổ sung chi tiết"*. |
 | **Ghi chú seed & đồng bộ (`notes_items`)** | Đang trộn lẫn | 9 dòng (`4` `system_seed`, `5` `sheet1_sync`) | `sheet1_sync` bị xóa/tạo lại mỗi lần sync gây trùng lặp; `system_seed` chứa định vị thương hiệu, quy trình VietQR/COD, voucher `QNS10`, checklist Sheet 1. |
-| **Dữ liệu ngoài Sheet chưa có trên UI** | Chưa có trong repo | 0 dòng | Định vị & bản sắc thương hiệu (mới có 1 note ngắn), nội dung các kênh (Fanpage, IG, TikTok), tiến độ Website/Landing page/Shopify theme/Chatbot AI. |
+| **Dữ liệu ngoài Sheet chưa có trên UI** | Chưa có trong repo | 0 dòng | Định vị & bản sắc thương hiệu (mới có 1 note ngắn), nội dung các kênh (Fanpage, IG, TikTok), tiến độ Website/Landing page/Chatbot AI. |
 
 ---
 
@@ -296,7 +296,7 @@
 | `MasterOpsTab.jsx` (`bot2` → `insights`) | Vận hành & CSKH → Bot2 / Khối 7 | 155 insight khách hàng | Chăm sóc khách hàng → **Insight khách hàng** | Bỏ chữ `bot2` và `Khối 7`. Bấm từ insight sang kịch bản liên quan. |
 | *(Chưa có màn hình riêng)* | Nằm trong `NotesTab` (note #1) | Định vị QNS ngắn | Thương hiệu và website → **Thương hiệu** | Bản gốc duy nhất: định vị, tagline, tuyên ngôn, đối tượng khách, bảng màu, chất liệu & tiêu chuẩn. |
 | *(Chưa có)* | Chưa có | Chưa có dữ liệu trong repo | Thương hiệu và website → **Nội dung và kênh** | Quản lý bài đăng/sắp đăng Fanpage, Instagram, TikTok, caption đợt mới, gắn sản phẩm. |
-| *(Chưa có)* | Chưa có | Chưa có dữ liệu trong repo | Thương hiệu và website → **Website và dự án** | Landing page, tiến độ chuyển Shopify theme, chatbot AI, kênh TikTok; đẩy việc còn lại sang Checklist. |
+| *(Chưa có)* | Chưa có | Chưa có dữ liệu trong repo | Thương hiệu và website → **Website và dự án** | Landing page, website quannguyens.com, chatbot AI, kênh TikTok; đẩy việc còn lại sang Checklist. |
 | `NotesTab.jsx` | Ghi chú & Setup | Trộn seed, `sheet1_sync`, checklist, ghi chú tay | Công việc → **Checklist và ghi chú** | Bỏ `sheet1_sync`; tách rõ Checklist (cần làm/đang làm/xong, kéo thả, gắn vào đơn/SP/creator) và Ghi chú tự do. |
 | `SyncSheetsTab.jsx` | Đồng bộ & API | Nguồn Sheet, Upload xlsx, Webhook key, Dynamic Explorer, Sync logs | Hệ thống (chỉ admin) → **Nguồn và đồng bộ** + **API và khoá** | Tách 2 màn hình rõ ràng, chỉ admin vào được, thêm báo cáo độ phủ cột/tab lạ. |
 | `SettingsTab.jsx` | Tài khoản & Bảo mật | Đổi mật khẩu, danh sách user | Hệ thống (chỉ admin) → **Người dùng và bảo mật** | Thêm vai trò `viewer`, nhật ký hành động (`audit_log`), bỏ hardcode email hiển thị `admin` trong UI. |
