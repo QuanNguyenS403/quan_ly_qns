@@ -3,23 +3,6 @@
  */
 
 export function registerModuleRoutes(app, db, { requireAuth, requireAdmin, requireWrite, writeAudit }) {
-  // --- ORDERS ENHANCEMENTS ---
-  app.get('/api/orders/facets', requireAuth, (req, res) => {
-    const provinces = db
-      .prepare("SELECT DISTINCT province FROM orders WHERE province IS NOT NULL AND TRIM(province) != '' ORDER BY province ASC")
-      .all()
-      .map((r) => r.province);
-    const vouchers = db
-      .prepare("SELECT DISTINCT voucher_code FROM orders WHERE voucher_code IS NOT NULL AND TRIM(voucher_code) != '' ORDER BY voucher_code ASC")
-      .all()
-      .map((r) => r.voucher_code);
-    const sources = db
-      .prepare("SELECT DISTINCT source FROM orders WHERE source IS NOT NULL AND TRIM(source) != '' ORDER BY source ASC")
-      .all()
-      .map((r) => r.source);
-    res.json({ provinces, vouchers, sources });
-  });
-
   // --- CUSTOMERS MERGE ---
   app.post('/api/customers/merge', requireAuth, requireWrite, (req, res) => {
     const { primaryId, duplicateId } = req.body || {};

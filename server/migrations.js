@@ -626,7 +626,7 @@ export function backfillFromExistingData(db) {
     const hash = crypto.createHash('sha256').update(raw).digest('hex');
     db.prepare(
       `INSERT OR IGNORE INTO api_keys (name, system_name, key_prefix, key_hash, is_active)
-       VALUES ('Khoá đồng bộ mặc định', 'apps_script', ?, ?)`
+       VALUES ('Khoá đồng bộ mặc định', 'apps_script', ?, ?, 1)`
     ).run(raw.slice(0, 10), hash);
     db.prepare("DELETE FROM app_settings WHERE key = 'webhook_api_key'").run();
   }

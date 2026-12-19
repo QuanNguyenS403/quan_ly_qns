@@ -845,6 +845,22 @@ export function createApp(db) {
     });
   });
 
+  app.get('/api/orders/facets', requireAuth, (req, res) => {
+    const provinces = db
+      .prepare("SELECT DISTINCT province FROM orders WHERE province IS NOT NULL AND TRIM(province) != '' ORDER BY province ASC")
+      .all()
+      .map((r) => r.province);
+    const vouchers = db
+      .prepare("SELECT DISTINCT voucher_code FROM orders WHERE voucher_code IS NOT NULL AND TRIM(voucher_code) != '' ORDER BY voucher_code ASC")
+      .all()
+      .map((r) => r.voucher_code);
+    const sources = db
+      .prepare("SELECT DISTINCT source FROM orders WHERE source IS NOT NULL AND TRIM(source) != '' ORDER BY source ASC")
+      .all()
+      .map((r) => r.source);
+    res.json({ provinces, vouchers, sources });
+  });
+
   app.get('/api/orders/:orderCode', requireAuth, (req, res) => {
     const order = db.prepare('SELECT * FROM orders WHERE order_code = ?').get(req.params.orderCode);
     if (!order) return res.status(404).json({ error: 'Không tìm thấy đơn hàng' });

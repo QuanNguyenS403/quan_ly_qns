@@ -562,7 +562,9 @@ test('Stage 1: Server-side pagination, filtering, search, customer profile, and 
     assert.equal(page1.data.pagination.totalPages, 2);
     assert.equal(page1.data.orders[0].order_code, 'QNS-103');
 
-    // Filter orders by paymentStatus
+    // Filter orders by paymentStatus and facets endpoint
+    const facetsRes = await req(baseUrl, '/api/orders/facets', { cookie });
+    assert.equal(facetsRes.status, 200);
     const awaiting = await req(baseUrl, '/api/orders?paymentStatus=AWAITING_PAYMENT', { cookie });
     assert.equal(awaiting.data.orders.length, 1);
     assert.equal(awaiting.data.orders[0].order_code, 'QNS-102');
@@ -618,6 +620,7 @@ test('Stage 2: Migration creates backup, backfills normalized tables from legacy
     legacy.prepare("INSERT INTO orders (order_code, order_date, customer_name, phone, voucher_code, total_amount, payment_status, order_status) VALUES ('QNS-MIG-1', '2026-12-10', 'Khách Test', '0901234567', 'QNS10', 628200, 'PAID', 'CONFIRMED')").run();
     legacy.prepare("INSERT INTO order_items (order_code, product_name, color, size, quantity, unit_price, line_total) VALUES ('QNS-MIG-1', 'FELIZ SET', 'Đỏ', 'S', 1, 698000, 698000)").run();
     legacy.prepare("INSERT INTO notes_items (category, title, content, source) VALUES ('operations', 'Old sync note', 'Duplicate', 'sheet1_sync')").run();
+    legacy.prepare("INSERT INTO app_settings (key, value) VALUES ('webhook_api_key', 'qns_legacy_key_for_migration_test')").run();
     legacy.prepare("INSERT INTO dynamic_sheet_tabs (spreadsheet_id, sheet_name, headers_json, rows_json, row_count) VALUES (?, ?, ?, ?, ?)").run(
       'sheet-1',
       'Kế Toán',

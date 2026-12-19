@@ -29,7 +29,7 @@ export default function TopBar({
         <button
           type="button"
           onClick={onOpenSearch}
-          className="flex-1 max-w-md flex items-center justify-between gap-2 px-3.5 py-2 min-h-[44px] sm:min-h-[38px] rounded-xl bg-[#0b0d12] border border-white/10 hover:border-amber-400/40 text-xs text-slate-300 transition cursor-pointer"
+          className="flex-1 min-w-0 max-w-md flex items-center justify-between gap-2 px-3 py-2 min-h-[44px] sm:min-h-[38px] rounded-xl bg-[#0b0d12] border border-white/10 hover:border-amber-400/40 text-xs text-slate-300 transition cursor-pointer"
         >
           <span className="flex items-center gap-2 truncate">
             <Search className="w-4 h-4 text-amber-300 shrink-0" />
