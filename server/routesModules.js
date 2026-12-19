@@ -693,7 +693,7 @@ export function registerModuleRoutes(app, db, { requireAuth, requireAdmin, requi
     const overdue = req.query.overdue === '1';
     const q = (req.query.q || '').toString().trim().toLowerCase();
 
-    let rows = db.prepare('SELECT * FROM tasks ORDER BY CASE priority WHEN "high" THEN 1 WHEN "medium" THEN 2 ELSE 3 END, id DESC').all();
+    let rows = db.prepare("SELECT * FROM tasks ORDER BY CASE priority WHEN 'high' THEN 1 WHEN 'medium' THEN 2 ELSE 3 END, id DESC").all();
     const today = new Date().toISOString().slice(0, 10);
     if (status) rows = rows.filter((r) => r.status === status);
     if (priority) rows = rows.filter((r) => r.priority === priority);

@@ -862,6 +862,9 @@ test('Stage 4: All 8 module groups APIs, cross-entity links, and viewer read-onl
     const projs = await req(baseUrl, '/api/projects', { cookie: adminCookie });
     const pushRes = await req(baseUrl, `/api/projects/${projs.data.projects[0].id}/push-task`, { method: 'POST', cookie: adminCookie, body: {} });
     assert.equal(pushRes.status, 201);
+    const taskList = await req(baseUrl, '/api/tasks', { cookie: adminCookie });
+    assert.equal(taskList.status, 200);
+    assert.ok(taskList.data.tasks.some((t) => t.id === pushRes.data.task.id));
 
     // Content item linked to product
     const contentRes = await req(baseUrl, '/api/content-items', {
