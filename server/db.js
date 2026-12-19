@@ -208,16 +208,21 @@ function ensureDefaultApiKey(db) {
 }
 
 function seedInitialData(db) {
-  // 1. Seed default admin user if no users exist, or ensure configured ADMIN_EMAIL exists
-  const adminEmail = (process.env.ADMIN_EMAIL || 'admin@quannguyens.com').trim().toLowerCase();
-  const adminPass = process.env.ADMIN_PASSWORD || 'QnsAdmin@2026';
-  const adminName = process.env.ADMIN_NAME || 'Quân Nguyễn (Admin)';
+  // 1. Seed initial admin user ONLY from environment variables (never hardcoded credentials)
+  const adminEmail = (process.env.ADMIN_EMAIL || '').trim().toLowerCase();
+  const adminPass = process.env.ADMIN_PASSWORD || '';
+  const adminName = process.env.ADMIN_NAME || 'Quản trị viên QNS';
   const userCount = db.prepare('SELECT COUNT(*) AS cnt FROM users').get().cnt;
   if (userCount === 0) {
+    if (!adminEmail || adminPass.length < 10) {
+      throw new Error(
+        'Khởi tạo DB lần đầu bắt buộc phải đặt biến môi trường ADMIN_EMAIL và ADMIN_PASSWORD (tối thiểu 10 ký tự).'
+      );
+    }
     db.prepare(
       'INSERT INTO users (email, name, role, password_hash) VALUES (?, ?, ?, ?)'
     ).run(adminEmail, adminName, 'admin', hashPassword(adminPass));
-  } else if (process.env.ADMIN_EMAIL) {
+  } else if (adminEmail && adminPass.length >= 10) {
     const existingAdmin = db.prepare('SELECT id FROM users WHERE email = ?').get(adminEmail);
     if (!existingAdmin) {
       db.prepare(

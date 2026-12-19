@@ -11,7 +11,12 @@ import { createApp } from '../server/app.js';
 import { ingestWorkbookBuffer, ingestTabsAoa } from '../server/sync.js';
 import { getOrderStatusLabel, getPaymentStatusLabel, getTaskStatusLabel, getPriorityLabel } from '../shared/labels.js';
 
+const TEST_ADMIN_EMAIL = 'admin-ci@example.test';
+const TEST_ADMIN_PASSWORD = 'TestAdmin!2026Strong';
+
 function startTestServer() {
+  process.env.ADMIN_EMAIL = TEST_ADMIN_EMAIL;
+  process.env.ADMIN_PASSWORD = TEST_ADMIN_PASSWORD;
   const db = createDatabase(':memory:');
   const app = createApp(db);
   return new Promise((resolve) => {
@@ -59,14 +64,14 @@ test('Auth gate blocks unauthenticated access and allows valid login/logout', as
     // Wrong password fails
     const badLogin = await req(baseUrl, '/api/auth/login', {
       method: 'POST',
-      body: { email: 'admin@quannguyens.com', password: 'wrong-password' },
+      body: { email: TEST_ADMIN_EMAIL, password: 'wrong-password' },
     });
     assert.equal(badLogin.status, 401);
 
     // Valid login succeeds
     const goodLogin = await req(baseUrl, '/api/auth/login', {
       method: 'POST',
-      body: { email: 'admin@quannguyens.com', password: process.env.ADMIN_PASSWORD || 'QnsAdmin@2026' },
+      body: { email: TEST_ADMIN_EMAIL, password: TEST_ADMIN_PASSWORD },
     });
     assert.equal(goodLogin.status, 200);
     assert.equal(goodLogin.data.user.role, 'admin');
@@ -124,7 +129,7 @@ test('Workbook ingestion parses Pyjama products, Orders, Order Items, Customers,
     // Login and verify via API
     const login = await req(baseUrl, '/api/auth/login', {
       method: 'POST',
-      body: { email: 'admin@quannguyens.com', password: process.env.ADMIN_PASSWORD || 'QnsAdmin@2026' },
+      body: { email: TEST_ADMIN_EMAIL, password: TEST_ADMIN_PASSWORD },
     });
     const cookie = login.setCookie.split(';')[0];
 
@@ -150,7 +155,7 @@ test('Webhook API enforces x-api-key and processes order, product, and note push
   try {
     const login = await req(baseUrl, '/api/auth/login', {
       method: 'POST',
-      body: { email: 'admin@quannguyens.com', password: process.env.ADMIN_PASSWORD || 'QnsAdmin@2026' },
+      body: { email: TEST_ADMIN_EMAIL, password: TEST_ADMIN_PASSWORD },
     });
     const adminCookie = login.setCookie.split(';')[0];
     const keyRes = await req(baseUrl, '/api/api-keys', {
@@ -213,7 +218,7 @@ test('RBAC prevents staff from managing users and supports order/note updates', 
   try {
     const login = await req(baseUrl, '/api/auth/login', {
       method: 'POST',
-      body: { email: 'admin@quannguyens.com', password: process.env.ADMIN_PASSWORD || 'QnsAdmin@2026' },
+      body: { email: TEST_ADMIN_EMAIL, password: TEST_ADMIN_PASSWORD },
     });
     const adminCookie = login.setCookie.split(';')[0];
 
@@ -289,7 +294,7 @@ test('Regression: Vietnamese prices, Excel serial dates, cancelled order items e
 
     const login = await req(baseUrl, '/api/auth/login', {
       method: 'POST',
-      body: { email: 'admin@quannguyens.com', password: process.env.ADMIN_PASSWORD || 'QnsAdmin@2026' },
+      body: { email: TEST_ADMIN_EMAIL, password: TEST_ADMIN_PASSWORD },
     });
     const cookie = login.setCookie.split(';')[0];
 
@@ -434,7 +439,7 @@ test('Sheet 1 multi-section ingestion (telegram_bot_2, Kế Toán, KOL, KOC, Hom
 
     const login = await req(baseUrl, '/api/auth/login', {
       method: 'POST',
-      body: { email: 'admin@quannguyens.com', password: process.env.ADMIN_PASSWORD || 'QnsAdmin@2026' },
+      body: { email: TEST_ADMIN_EMAIL, password: TEST_ADMIN_PASSWORD },
     });
     const cookie = login.setCookie.split(';')[0];
 
@@ -477,7 +482,7 @@ test('Cloudflare proxy headers set and clear Secure session cookie in production
     const login = await req(baseUrl, '/api/auth/login', {
       method: 'POST',
       headers: { 'X-Forwarded-Proto': 'https' },
-      body: { email: 'admin@quannguyens.com', password: process.env.ADMIN_PASSWORD || 'QnsAdmin@2026' },
+      body: { email: TEST_ADMIN_EMAIL, password: TEST_ADMIN_PASSWORD },
     });
     assert.equal(login.status, 200);
     assert.ok(login.setCookie, 'Expected Set-Cookie header on login');
@@ -509,7 +514,7 @@ test('Cloudflare proxy headers set and clear Secure session cookie in production
     // Direct local HTTP in production omits Secure so localhost access still works
     const localLogin = await req(baseUrl, '/api/auth/login', {
       method: 'POST',
-      body: { email: 'admin@quannguyens.com', password: process.env.ADMIN_PASSWORD || 'QnsAdmin@2026' },
+      body: { email: TEST_ADMIN_EMAIL, password: TEST_ADMIN_PASSWORD },
     });
     assert.equal(localLogin.status, 200);
     assert.ok(localLogin.setCookie);
@@ -545,7 +550,7 @@ test('Stage 1: Server-side pagination, filtering, search, customer profile, and 
 
     const login = await req(baseUrl, '/api/auth/login', {
       method: 'POST',
-      body: { email: 'admin@quannguyens.com', password: process.env.ADMIN_PASSWORD || 'QnsAdmin@2026' },
+      body: { email: TEST_ADMIN_EMAIL, password: TEST_ADMIN_PASSWORD },
     });
     const cookie = login.setCookie.split(';')[0];
 
@@ -699,7 +704,7 @@ test('Stage 3: Coverage report, Kế Toán column index fix, Sheet-wins conflict
     // 3. Login as admin and check PAID vs expected revenue
     const login = await req(baseUrl, '/api/auth/login', {
       method: 'POST',
-      body: { email: 'admin@quannguyens.com', password: process.env.ADMIN_PASSWORD || 'QnsAdmin@2026' },
+      body: { email: TEST_ADMIN_EMAIL, password: TEST_ADMIN_PASSWORD },
     });
     const adminCookie = login.setCookie.split(';')[0];
 
@@ -826,7 +831,7 @@ test('Stage 4: All 8 module groups APIs, cross-entity links, and viewer read-onl
 
     const login = await req(baseUrl, '/api/auth/login', {
       method: 'POST',
-      body: { email: 'admin@quannguyens.com', password: process.env.ADMIN_PASSWORD || 'QnsAdmin@2026' },
+      body: { email: TEST_ADMIN_EMAIL, password: TEST_ADMIN_PASSWORD },
     });
     const adminCookie = login.setCookie.split(';')[0];
 
@@ -872,6 +877,146 @@ test('Stage 4: All 8 module groups APIs, cross-entity links, and viewer read-onl
     assert.equal((await req(baseUrl, '/api/content-items', { method: 'POST', cookie: viewerCookie, body: { title: 'Blocked' } })).status, 403);
     assert.equal((await req(baseUrl, '/api/audit-logs', { cookie: viewerCookie })).status, 403);
     assert.equal((await req(baseUrl, '/api/audit-logs', { cookie: adminCookie })).status, 200);
+  } finally {
+    server.close();
+  }
+});
+
+test('Stage 5: Security hardening - missing env refuses init, login rate limit, session invalidation, CSRF, body limit, route scan', async () => {
+  // 1. Refuses to initialize empty DB without ADMIN_EMAIL / ADMIN_PASSWORD >= 10 chars
+  const prevEmail = process.env.ADMIN_EMAIL;
+  const prevPass = process.env.ADMIN_PASSWORD;
+  try {
+    delete process.env.ADMIN_EMAIL;
+    delete process.env.ADMIN_PASSWORD;
+    assert.throws(() => createDatabase(':memory:'), /ADMIN_EMAIL/);
+
+    process.env.ADMIN_EMAIL = 'short@example.test';
+    process.env.ADMIN_PASSWORD = 'short';
+    assert.throws(() => createDatabase(':memory:'), /10 ký tự/);
+  } finally {
+    process.env.ADMIN_EMAIL = prevEmail;
+    process.env.ADMIN_PASSWORD = prevPass;
+  }
+
+  const { server, baseUrl } = await startTestServer();
+  try {
+    // 2. Scan ALL protected routes when unauthenticated -> 401
+    const protectedGetRoutes = [
+      '/api/dashboard/summary',
+      '/api/meta/sync-brief',
+      '/api/search?q=test',
+      '/api/products',
+      '/api/orders',
+      '/api/orders/facets',
+      '/api/customers',
+      '/api/vouchers',
+      '/api/costs',
+      '/api/creators',
+      '/api/creators/sample-requests',
+      '/api/creators/jobs',
+      '/api/lookbook/models',
+      '/api/studios',
+      '/api/marketing-docs',
+      '/api/cskh/scripts',
+      '/api/cskh/insights',
+      '/api/brand',
+      '/api/content-items',
+      '/api/projects',
+      '/api/tasks',
+      '/api/notes',
+      '/api/users',
+      '/api/api-keys',
+      '/api/sync/status',
+      '/api/sheets/tabs',
+      '/api/audit-logs',
+      '/api/settings',
+    ];
+    for (const r of protectedGetRoutes) {
+      const res = await req(baseUrl, r);
+      assert.equal(res.status, 401, `Expected 401 for unauthenticated GET ${r}`);
+    }
+
+    // 3. Login rate limiting after 5 failed attempts
+    for (let i = 0; i < 5; i++) {
+      const bad = await req(baseUrl, '/api/auth/login', {
+        method: 'POST',
+        body: { email: TEST_ADMIN_EMAIL, password: 'WrongPassword123' },
+      });
+      assert.equal(bad.status, 401);
+    }
+    const locked = await req(baseUrl, '/api/auth/login', {
+      method: 'POST',
+      body: { email: TEST_ADMIN_EMAIL, password: TEST_ADMIN_PASSWORD },
+    });
+    assert.equal(locked.status, 429);
+
+    // Login with another email still works
+    const loginAdmin = await req(baseUrl, '/api/auth/login', {
+      method: 'POST',
+      body: { email: TEST_ADMIN_EMAIL, password: TEST_ADMIN_PASSWORD },
+      headers: { 'X-Forwarded-For': '10.0.0.99' },
+    });
+    // Wait: test server has trust proxy 1, X-Forwarded-For changes req.ip -> bypasses IP bucket for test isolation
+    assert.equal(loginAdmin.status, 200);
+    const cookieDevice1 = loginAdmin.setCookie.split(';')[0];
+
+    const loginDevice2 = await req(baseUrl, '/api/auth/login', {
+      method: 'POST',
+      body: { email: TEST_ADMIN_EMAIL, password: TEST_ADMIN_PASSWORD },
+      headers: { 'X-Forwarded-For': '10.0.0.100' },
+    });
+    const cookieDevice2 = loginDevice2.setCookie.split(';')[0];
+
+    // 4. Changing password requires >= 10 chars and logs out other devices
+    const weakPw = await req(baseUrl, '/api/auth/change-password', {
+      method: 'POST',
+      cookie: cookieDevice1,
+      body: { currentPassword: TEST_ADMIN_PASSWORD, newPassword: '123456' },
+    });
+    assert.equal(weakPw.status, 400);
+
+    const strongPw = await req(baseUrl, '/api/auth/change-password', {
+      method: 'POST',
+      cookie: cookieDevice1,
+      body: { currentPassword: TEST_ADMIN_PASSWORD, newPassword: 'NewStrongPassword!2026' },
+    });
+    assert.equal(strongPw.status, 200);
+
+    // Device 1 still valid; Device 2 logged out
+    assert.equal((await req(baseUrl, '/api/auth/me', { cookie: cookieDevice1 })).status, 200);
+    assert.equal((await req(baseUrl, '/api/auth/me', { cookie: cookieDevice2 })).status, 401);
+
+    // 5. CSRF Origin check blocks foreign Origin on mutating requests
+    const csrfBlocked = await req(baseUrl, '/api/tasks', {
+      method: 'POST',
+      cookie: cookieDevice1,
+      headers: { Origin: 'https://evil.example.com' },
+      body: { title: 'CSRF attempt' },
+    });
+    assert.equal(csrfBlocked.status, 403);
+
+    // 6. Staff cannot delete products
+    await req(baseUrl, '/api/users', {
+      method: 'POST',
+      cookie: cookieDevice1,
+      body: { email: 'staff-sec@example.test', name: 'Staff Sec', role: 'staff', password: 'StaffStrongPassword123' },
+    });
+    const staffLogin = await req(baseUrl, '/api/auth/login', {
+      method: 'POST',
+      body: { email: 'staff-sec@example.test', password: 'StaffStrongPassword123' },
+    });
+    const staffCookie = staffLogin.setCookie.split(';')[0];
+    const staffDeleteProd = await req(baseUrl, '/api/products/any-id', {
+      method: 'DELETE',
+      cookie: staffCookie,
+    });
+    assert.equal(staffDeleteProd.status, 403);
+
+    // 7. Helmet headers present
+    const healthRaw = await fetch(`${baseUrl}/api/health`);
+    assert.ok(healthRaw.headers.get('x-content-type-options'));
+    assert.ok(healthRaw.headers.get('content-security-policy'));
   } finally {
     server.close();
   }

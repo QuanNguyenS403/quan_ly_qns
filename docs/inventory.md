@@ -309,6 +309,6 @@
 | --- | --- |
 | `.env.example` (dòng 8–9, 13) | Chứa `ADMIN_EMAIL`, `ADMIN_PASSWORD` thật và `QNS_WEBHOOK_API_KEY` mẫu → phải thay toàn bộ bằng placeholder an toàn. |
 | `README.md` (dòng 34–35) | Chứa email và mật khẩu admin mặc định → phải xóa, thay bằng hướng dẫn đặt biến môi trường. |
-| `server/db.js` (dòng 198–199) | Chứa fallback `admin@quannguyens.com` / `QnsAdmin@2026` trong code → phải bỏ mật khẩu mặc định, bắt buộc đặt biến môi trường khi khởi tạo lần đầu (nếu DB chưa có user mà thiếu `ADMIN_EMAIL` / `ADMIN_PASSWORD` thì từ chối khởi động). |
+| `server/db.js` (dòng 198–199) | Từng chứa fallback email/mật khẩu mặc định trong code → đã gỡ bỏ hoàn toàn ở Giai đoạn 5, bắt buộc đặt biến môi trường `ADMIN_EMAIL` / `ADMIN_PASSWORD` khi khởi tạo lần đầu (thiếu sẽ từ chối khởi động). |
 | `src/components/SettingsTab.jsx` (dòng 127) | Hardcode `u.email === '...' ? 'admin' : u.role` làm hiển thị sai vai trò thật trong DB → phải xóa bỏ, hiển thị đúng `u.role`. |
 | Lịch sử Git | Sau khi kiểm tra, các commit cũ trên `main` có chứa mật khẩu mặc định trong `README.md`, `.env.example`, `server/db.js` → phải ghi chú hướng dẫn chủ shop đổi mật khẩu ngay và cách xóa khỏi lịch sử git (BFG / `git filter-repo`) nếu repo là public. |

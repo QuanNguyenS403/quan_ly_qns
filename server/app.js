@@ -1,5 +1,6 @@
 import express from 'express';
 import cookieParser from 'cookie-parser';
+import helmet from 'helmet';
 import crypto from 'node:crypto';
 import fs from 'node:fs';
 import path from 'node:path';
@@ -21,9 +22,66 @@ const SESSION_TTL_DAYS = 7;
 
 export function createApp(db) {
   const app = express();
-  app.set('trust proxy', 1);
-  app.use(express.json({ limit: '15mb' }));
+  const trustProxy = process.env.TRUST_PROXY === '0' ? false : Number(process.env.TRUST_PROXY || 1);
+  app.set('trust proxy', trustProxy);
+
+  app.use(
+    helmet({
+      contentSecurityPolicy: {
+        directives: {
+          defaultSrc: ["'self'"],
+          scriptSrc: ["'self'", "'unsafe-inline'"],
+          styleSrc: ["'self'", "'unsafe-inline'", 'https://fonts.googleapis.com'],
+          fontSrc: ["'self'", 'https://fonts.gstatic.com', 'data:'],
+          imgSrc: ["'self'", 'data:', 'https:'],
+          connectSrc: ["'self'"],
+        },
+      },
+      crossOriginEmbedderPolicy: false,
+    })
+  );
+
+  // Route-level JSON body limits: 15MB only for xlsx upload, 1MB everywhere else
+  const uploadJsonParser = express.json({ limit: '15mb' });
+  const defaultJsonParser = express.json({ limit: '1mb' });
+  app.use((req, res, next) => {
+    if (req.path === '/api/sync/upload-xlsx') {
+      return uploadJsonParser(req, res, next);
+    }
+    return defaultJsonParser(req, res, next);
+  });
   app.use(cookieParser());
+
+  // Periodic expired session cleanup
+  const cleanupSessions = () => {
+    try {
+      db.prepare("DELETE FROM sessions WHERE expires_at <= datetime('now')").run();
+    } catch {
+      // ignore if DB closed in tests
+    }
+  };
+  setInterval(cleanupSessions, 15 * 60 * 1000).unref();
+
+  // CSRF Origin / Referer verification for browser-authenticated mutating requests
+  app.use('/api', (req, res, next) => {
+    if (['GET', 'HEAD', 'OPTIONS'].includes(req.method)) return next();
+    if (req.path === '/sync/webhook') return next(); // Uses API key auth
+    const origin = req.headers.origin;
+    if (origin) {
+      try {
+        const originHost = new URL(origin).hostname.toLowerCase();
+        const reqHost = (req.hostname || '').toLowerCase();
+        const appDomain = (process.env.APP_DOMAIN || '').toLowerCase();
+        const allowed = new Set(['localhost', '127.0.0.1', reqHost, appDomain].filter(Boolean));
+        if (!allowed.has(originHost)) {
+          return res.status(403).json({ error: 'Yêu cầu bị từ chối do nguồn gốc không hợp lệ (CSRF).' });
+        }
+      } catch {
+        return res.status(403).json({ error: 'Origin header không hợp lệ.' });
+      }
+    }
+    next();
+  });
 
   function getSessionCookieOptions(req) {
     return {
@@ -98,16 +156,36 @@ export function createApp(db) {
   });
 
   // --- AUTH ---
+  const loginFailMap = new Map();
+  const LOGIN_WINDOW_MS = 15 * 60 * 1000;
+  const LOGIN_MAX_FAILS = 5;
+
   app.post('/api/auth/login', (req, res) => {
     const { email, password } = req.body || {};
     if (!email || !password) {
       return res.status(400).json({ error: 'Vui lòng nhập đầy đủ email và mật khẩu.' });
     }
     const normalizedEmail = String(email).trim().toLowerCase();
+    const clientIp = req.ip || req.socket?.remoteAddress || 'unknown';
+    const failKey = `${clientIp}:${normalizedEmail}`;
+    const now = Date.now();
+    const recentFails = (loginFailMap.get(failKey) || []).filter((ts) => now - ts < LOGIN_WINDOW_MS);
+
+    if (recentFails.length >= LOGIN_MAX_FAILS) {
+      return res.status(429).json({
+        error: 'Quá nhiều lần đăng nhập thất bại. Vui lòng thử lại sau 15 phút.',
+      });
+    }
+
     const user = db.prepare('SELECT * FROM users WHERE email = ?').get(normalizedEmail);
-    if (!user || !verifyPassword(String(password), user.password_hash)) {
+    if (!user || user.is_active === 0 || !verifyPassword(String(password), user.password_hash)) {
+      recentFails.push(now);
+      loginFailMap.set(failKey, recentFails);
       return res.status(401).json({ error: 'Email hoặc mật khẩu không chính xác.' });
     }
+
+    loginFailMap.delete(failKey);
+    cleanupSessions();
 
     const rawToken = crypto.randomBytes(32).toString('hex');
     const tokenHash = hashToken(rawToken);
@@ -147,29 +225,38 @@ export function createApp(db) {
 
   app.post('/api/auth/change-password', requireAuth, (req, res) => {
     const { currentPassword, newPassword } = req.body || {};
-    if (!currentPassword || !newPassword || String(newPassword).length < 6) {
-      return res.status(400).json({ error: 'Mật khẩu mới phải có ít nhất 6 ký tự.' });
+    if (!currentPassword || !newPassword || String(newPassword).length < 10) {
+      return res.status(400).json({ error: 'Mật khẩu mới phải có ít nhất 10 ký tự.' });
     }
     const user = db.prepare('SELECT * FROM users WHERE id = ?').get(req.user.id);
     if (!user || !verifyPassword(String(currentPassword), user.password_hash)) {
       return res.status(400).json({ error: 'Mật khẩu hiện tại không đúng.' });
     }
     db.prepare('UPDATE users SET password_hash = ? WHERE id = ?').run(hashPassword(String(newPassword)), user.id);
+
+    // Log out all other devices/sessions for this user
+    const currentRaw = req.cookies?.[SESSION_COOKIE];
+    if (currentRaw) {
+      db.prepare('DELETE FROM sessions WHERE user_id = ? AND token_hash != ?').run(user.id, hashToken(currentRaw));
+    } else {
+      db.prepare('DELETE FROM sessions WHERE user_id = ?').run(user.id);
+    }
+    writeAudit(req, 'change_password', 'user', String(user.id), null, { sessions_revoked: true });
     res.json({ ok: true });
   });
 
   // --- USERS (Admin) ---
   app.get('/api/users', requireAuth, requireAdmin, (req, res) => {
     const users = db
-      .prepare('SELECT id, email, name, role, created_at, last_login_at FROM users ORDER BY id ASC')
+      .prepare('SELECT id, email, name, role, is_active, created_at, last_login_at FROM users ORDER BY id ASC')
       .all();
     res.json({ users });
   });
 
   app.post('/api/users', requireAuth, requireAdmin, (req, res) => {
     const { email, name, role, password } = req.body || {};
-    if (!email || !name || !password || String(password).length < 6) {
-      return res.status(400).json({ error: 'Thiếu thông tin hoặc mật khẩu < 6 ký tự.' });
+    if (!email || !name || !password || String(password).length < 10) {
+      return res.status(400).json({ error: 'Thiếu thông tin hoặc mật khẩu nhỏ hơn 10 ký tự.' });
     }
     const normalizedEmail = String(email).trim().toLowerCase();
     const safeRole = ['admin', 'staff', 'viewer'].includes(role) ? role : 'staff';
