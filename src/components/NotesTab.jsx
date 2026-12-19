@@ -1,16 +1,19 @@
 import React, { useState } from 'react';
 import { Plus, Search, Trash2, CheckCircle2, Clock, BookOpen, X } from 'lucide-react';
 import { apiFetch } from '../api';
+import { getTaskStatusLabel, getPriorityLabel } from '../lib/labels';
 
 const CATEGORIES = [
   { id: '', label: 'Tất cả' },
-  { id: 'setup', label: 'Setup & Checklist' },
+  { id: 'setup', label: 'Thiết lập & Checklist' },
   { id: 'brand', label: 'Thương hiệu' },
   { id: 'operations', label: 'Vận hành' },
   { id: 'marketing', label: 'Marketing & Voucher' },
-  { id: 'tech_api', label: 'Tech & API' },
+  { id: 'tech_api', label: 'Kỹ thuật & Kết nối' },
   { id: 'general', label: 'Ghi chú chung' },
 ];
+
+const CATEGORY_LABELS = Object.fromEntries(CATEGORIES.filter((c) => c.id).map((c) => [c.id, c.label]));
 
 export default function NotesTab({ notes, onRefresh }) {
   const [category, setCategory] = useState('');
@@ -103,11 +106,11 @@ export default function NotesTab({ notes, onRefresh }) {
             <div>
               <div className="flex items-start justify-between gap-2">
                 <div className="flex flex-wrap items-center gap-2">
-                  <span className="px-2 py-0.5 rounded-md bg-white/5 text-slate-300 text-[11px] font-medium border border-white/10">
-                    {n.category}
+                  <span className="px-2.5 py-0.5 rounded-md bg-white/5 text-slate-200 text-xs font-medium border border-white/10">
+                    {CATEGORY_LABELS[n.category] || n.category}
                   </span>
                   <span
-                    className={`px-2 py-0.5 rounded-md text-[11px] font-medium ${
+                    className={`px-2.5 py-0.5 rounded-md text-xs font-medium ${
                       n.priority === 'high'
                         ? 'bg-rose-500/15 text-rose-300'
                         : n.priority === 'medium'
@@ -115,10 +118,10 @@ export default function NotesTab({ notes, onRefresh }) {
                         : 'bg-slate-500/15 text-slate-300'
                     }`}
                   >
-                    {n.priority}
+                    {getPriorityLabel(n.priority)}
                   </span>
                 </div>
-                <button onClick={() => handleDelete(n.id)} className="text-slate-500 hover:text-rose-400 cursor-pointer">
+                <button onClick={() => handleDelete(n.id)} className="text-slate-400 hover:text-rose-400 cursor-pointer">
                   <Trash2 className="w-4 h-4" />
                 </button>
               </div>
@@ -126,7 +129,7 @@ export default function NotesTab({ notes, onRefresh }) {
               <p className="text-xs text-slate-300 mt-1.5 whitespace-pre-wrap leading-relaxed">{n.content}</p>
             </div>
 
-            <div className="pt-3 border-t border-white/10 flex items-center justify-between text-[11px]">
+            <div className="pt-3 border-t border-white/10 flex items-center justify-between text-xs">
               <button
                 onClick={() => toggleStatus(n)}
                 className={`inline-flex items-center gap-1.5 px-2.5 py-1 rounded-lg font-medium cursor-pointer ${
@@ -136,13 +139,13 @@ export default function NotesTab({ notes, onRefresh }) {
                     ? 'bg-amber-500/15 text-amber-300'
                     : n.status === 'in_progress'
                     ? 'bg-sky-500/15 text-sky-300'
-                    : 'bg-white/5 text-slate-300'
+                    : 'bg-white/5 text-slate-200'
                 }`}
               >
                 {n.status === 'done' ? <CheckCircle2 className="w-3.5 h-3.5" /> : n.status === 'reference' ? <BookOpen className="w-3.5 h-3.5" /> : <Clock className="w-3.5 h-3.5" />}
-                {n.status}
+                {getTaskStatusLabel(n.status)}
               </button>
-              <span className="text-slate-500">{n.tags}</span>
+              <span className="text-slate-400">{n.tags}</span>
             </div>
           </div>
         ))}

@@ -1,6 +1,7 @@
 import React, { useState, useEffect } from 'react';
 import { Shield, UserPlus, Trash2, KeyRound } from 'lucide-react';
 import { apiFetch } from '../api';
+import { getRoleLabel } from '../lib/labels';
 import PasswordInput from './PasswordInput';
 
 export default function SettingsTab({ currentUser }) {
@@ -123,12 +124,12 @@ export default function SettingsTab({ currentUser }) {
           </form>
 
           <div className="divide-y divide-white/5 border border-white/10 rounded-xl overflow-hidden text-xs">
-            {users.map((u) => {
-              const displayRole = u.email === 'vuphuonglinh23102006@gmail.com' ? 'admin' : u.role;
-              return (
+            {users.map((u) => (
                 <div key={u.id} className="p-3 flex items-center justify-between bg-white/[0.01]">
                   <div>
-                    <div className="text-white font-medium">{u.name} <span className="text-amber-300 font-mono text-[11px]">({displayRole})</span></div>
+                    <div className="text-white font-medium">
+                      {u.name} <span className="text-amber-300 text-xs">({getRoleLabel(u.role)})</span>
+                    </div>
                     <div className="text-slate-400">{u.email}</div>
                   </div>
                   {u.id !== currentUser.id && (
@@ -137,8 +138,7 @@ export default function SettingsTab({ currentUser }) {
                     </button>
                   )}
                 </div>
-              );
-            })}
+              ))}
           </div>
         </div>
       )}

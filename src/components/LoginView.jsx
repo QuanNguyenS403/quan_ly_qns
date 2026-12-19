@@ -77,7 +77,7 @@ export default function LoginView({ onLogin }) {
                   required
                   value={email}
                   onChange={(e) => setEmail(e.target.value)}
-                  placeholder="admin@quannguyens.com"
+                  placeholder="ten@quannguyens.com"
                   className="w-full pl-10 pr-4 py-2.5 rounded-xl bg-[#0b0d12] border border-white/10 text-white text-sm focus:outline-none focus:border-amber-400/60 transition"
                 />
               </div>

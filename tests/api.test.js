@@ -5,6 +5,7 @@ import * as XLSX from 'xlsx';
 import { createDatabase } from '../server/db.js';
 import { createApp } from '../server/app.js';
 import { ingestWorkbookBuffer, ingestTabsAoa } from '../server/sync.js';
+import { getOrderStatusLabel, getPaymentStatusLabel, getTaskStatusLabel, getPriorityLabel } from '../shared/labels.js';
 
 function startTestServer() {
   const db = createDatabase(':memory:');
@@ -495,6 +496,75 @@ test('Cloudflare proxy headers set and clear Secure session cookie in production
     assert.doesNotMatch(localLogin.setCookie, /;\s*Secure/i);
   } finally {
     process.env.NODE_ENV = prevEnv;
+    server.close();
+  }
+});
+
+test('Stage 1: Server-side pagination, filtering, search, customer profile, and Vietnamese labels', async () => {
+  const { db, server, baseUrl } = await startTestServer();
+  try {
+    const wb = XLSX.utils.book_new();
+    const wsProd = XLSX.utils.aoa_to_sheet([
+      ['Mã SP', 'Tên Bộ Pyjama', 'Giá Bán (VNĐ)', 'Tổng Tồn Kho', 'Link Chi Tiết Website'],
+      ['feliz-set', 'FELIZ SET', 698000, 100, 'https://quannguyens.com/san-pham/feliz-set'],
+      ['galaxia-set', 'GALAXIA SET', 498000, 100, 'https://quannguyens.com/san-pham/galaxia-set'],
+    ]);
+    const wsOrd = XLSX.utils.aoa_to_sheet([
+      ['Mã Đơn', 'Ngày Đặt', 'Tên Khách', 'Số Điện Thoại', 'Tổng Cộng', 'Trạng Thái ĐH', 'Trạng Thái TT'],
+      ['QNS-101', '2026-12-01', 'Nguyễn A', '0901111111', 698000, 'CONFIRMED', 'PAID'],
+      ['QNS-102', '2026-12-02', 'Nguyễn B', '0902222222', 498000, 'PROCESSING', 'AWAITING_PAYMENT'],
+      ['QNS-103', '2026-12-03', 'Nguyễn A', '0901111111', 989000, 'DELIVERED', 'PAID'],
+    ]);
+    XLSX.utils.book_append_sheet(wb, wsProd, 'Chi Tiết SP Pyjama');
+    XLSX.utils.book_append_sheet(wb, wsOrd, 'Đơn Hàng');
+    ingestWorkbookBuffer(db, 'test-s1', XLSX.write(wb, { type: 'buffer', bookType: 'xlsx' }));
+
+    // Unauthenticated access to new routes must be blocked
+    assert.equal((await req(baseUrl, '/api/search?q=QNS')).status, 401);
+    assert.equal((await req(baseUrl, '/api/meta/sync-brief')).status, 401);
+
+    const login = await req(baseUrl, '/api/auth/login', {
+      method: 'POST',
+      body: { email: 'admin@quannguyens.com', password: process.env.ADMIN_PASSWORD || 'QnsAdmin@2026' },
+    });
+    const cookie = login.setCookie.split(';')[0];
+
+    // Paginated orders
+    const page1 = await req(baseUrl, '/api/orders?page=1&pageSize=2&sortBy=order_date&sortDir=desc', { cookie });
+    assert.equal(page1.status, 200);
+    assert.equal(page1.data.orders.length, 2);
+    assert.equal(page1.data.pagination.total, 3);
+    assert.equal(page1.data.pagination.totalPages, 2);
+    assert.equal(page1.data.orders[0].order_code, 'QNS-103');
+
+    // Filter orders by paymentStatus
+    const awaiting = await req(baseUrl, '/api/orders?paymentStatus=AWAITING_PAYMENT', { cookie });
+    assert.equal(awaiting.data.orders.length, 1);
+    assert.equal(awaiting.data.orders[0].order_code, 'QNS-102');
+
+    // Customer profile includes all customer orders
+    const custList = await req(baseUrl, '/api/customers?repeatOnly=1', { cookie });
+    assert.equal(custList.data.customers.length, 1);
+    const custDetail = await req(baseUrl, `/api/customers/${custList.data.customers[0].id}`, { cookie });
+    assert.equal(custDetail.status, 200);
+    assert.equal(custDetail.data.orders.length, 2);
+
+    // Global search finds orders, customers, products
+    const searchRes = await req(baseUrl, '/api/search?q=FELIZ', { cookie });
+    assert.equal(searchRes.status, 200);
+    assert.equal(searchRes.data.products.length, 1);
+
+    // Sync brief hides secrets
+    const brief = await req(baseUrl, '/api/meta/sync-brief', { cookie });
+    assert.equal(brief.status, 200);
+    assert.equal(brief.data.webhookKey, undefined);
+
+    // Labels check
+    assert.equal(getOrderStatusLabel('CONFIRMED'), 'Đã xác nhận');
+    assert.equal(getPaymentStatusLabel('AWAITING_PAYMENT'), 'Chờ thanh toán');
+    assert.equal(getTaskStatusLabel('todo'), 'Cần làm');
+    assert.equal(getPriorityLabel('high'), 'Cao');
+  } finally {
     server.close();
   }
 });

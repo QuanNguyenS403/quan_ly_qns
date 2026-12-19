@@ -1,3 +1,5 @@
+export { formatVND, formatNumber, formatDateVN, formatDateTimeVN, formatRelativeTimeVN } from './lib/format';
+
 export async function apiFetch(url, options = {}) {
   const res = await fetch(url, {
     credentials: 'include',
@@ -10,22 +12,12 @@ export async function apiFetch(url, options = {}) {
 
   const data = await res.json().catch(() => ({}));
   if (!res.ok) {
+    if (res.status === 401 && !url.includes('/api/auth/login') && !url.includes('/api/auth/me')) {
+      window.dispatchEvent(new CustomEvent('qns:unauthorized'));
+    }
     const err = new Error(data.error || `HTTP ${res.status}`);
     err.status = res.status;
     throw err;
   }
   return data;
-}
-
-export function formatVND(amount) {
-  const num = Number(amount) || 0;
-  return new Intl.NumberFormat('vi-VN', {
-    style: 'currency',
-    currency: 'VND',
-    maximumFractionDigits: 0,
-  }).format(num);
-}
-
-export function formatNumber(num) {
-  return new Intl.NumberFormat('vi-VN').format(Number(num) || 0);
 }

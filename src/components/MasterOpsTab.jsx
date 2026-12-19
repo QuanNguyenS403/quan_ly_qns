@@ -39,9 +39,14 @@ function LinkCell({ value, label }) {
   );
 }
 
-export default function MasterOpsTab({ masterData }) {
-  const [section, setSection] = useState('bot2');
-  const [botSub, setBotSub] = useState('scripts'); // 'scripts' | 'insights'
+export default function MasterOpsTab({
+  masterData,
+  defaultSection = 'bot2',
+  defaultBotSub = 'scripts',
+  hideSectionSwitcher = false,
+}) {
+  const [section, setSection] = useState(defaultSection);
+  const [botSub, setBotSub] = useState(defaultBotSub); // 'scripts' | 'insights'
   const [kolSub, setKolSub] = useState('kol'); // 'kol' | 'koc' | 'form' | 'trajob'
   const [q, setQ] = useState('');
   const [categoryFilter, setCategoryFilter] = useState('');
@@ -116,29 +121,31 @@ export default function MasterOpsTab({ masterData }) {
     <div className="space-y-5">
       {/* Top Section Switcher + Search */}
       <div className="flex flex-col xl:flex-row xl:items-center justify-between gap-3">
-        <div className="flex flex-wrap gap-2">
-          {SECTIONS.map((s) => {
-            const Icon = s.icon;
-            const active = section === s.id;
-            return (
-              <button
-                key={s.id}
-                onClick={() => {
-                  setSection(s.id);
-                  setCategoryFilter('');
-                }}
-                className={`px-3.5 py-2 rounded-xl text-xs font-medium flex items-center gap-2 transition cursor-pointer ${
-                  active
-                    ? 'bg-amber-400 text-slate-950 font-semibold'
-                    : 'bg-[#12151c] text-slate-300 border border-white/10 hover:bg-white/5'
-                }`}
-              >
-                <Icon className="w-4 h-4 shrink-0" />
-                <span>{s.label}</span>
-              </button>
-            );
-          })}
-        </div>
+        {!hideSectionSwitcher && (
+          <div className="flex flex-wrap gap-2">
+            {SECTIONS.map((s) => {
+              const Icon = s.icon;
+              const active = section === s.id;
+              return (
+                <button
+                  key={s.id}
+                  onClick={() => {
+                    setSection(s.id);
+                    setCategoryFilter('');
+                  }}
+                  className={`px-3.5 py-2 rounded-xl text-xs font-medium flex items-center gap-2 transition cursor-pointer ${
+                    active
+                      ? 'bg-amber-400 text-slate-950 font-semibold'
+                      : 'bg-[#12151c] text-slate-300 border border-white/10 hover:bg-white/5'
+                  }`}
+                >
+                  <Icon className="w-4 h-4 shrink-0" />
+                  <span>{s.label}</span>
+                </button>
+              );
+            })}
+          </div>
+        )}
 
         <div className="relative w-full xl:w-72">
           <Search className="w-4 h-4 text-slate-400 absolute left-3 top-1/2 -translate-y-1/2" />
@@ -151,74 +158,50 @@ export default function MasterOpsTab({ masterData }) {
         </div>
       </div>
 
-      {/* SECTION 1: TELEGRAM BOT 2 (KHỐI 7 & KHỐI 8) */}
+      {/* SECTION 1: CSKH & INSIGHT */}
       {section === 'bot2' && (
         <div className="space-y-4">
-          {/* Metrics Banner */}
-          <div className="bg-[#12151c] border border-white/10 rounded-2xl p-5 space-y-4">
-            <div className="flex flex-col lg:flex-row lg:items-center justify-between gap-2">
-              <div>
-                <div className="text-xs font-semibold text-amber-300 flex items-center gap-1.5">
-                  <Sparkles className="w-4 h-4" />
-                  Hệ thống CSKH & Insight Pyjama Nữ (telegram_bot_2)
+          {!hideSectionSwitcher && (
+            <div className="bg-[#12151c] border border-white/10 rounded-2xl p-5 space-y-4">
+              <div className="flex flex-col lg:flex-row lg:items-center justify-between gap-2">
+                <div>
+                  <div className="text-xs font-semibold text-amber-300 flex items-center gap-1.5">
+                    <Sparkles className="w-4 h-4" />
+                    Kho CSKH & Insight Khách Hàng Nữ
+                  </div>
                 </div>
-                <p className="text-xs text-slate-400 mt-1">{bot2?.banner || 'Chưa đồng bộ tab telegram_bot_2'}</p>
-              </div>
-              <div className="flex flex-wrap items-center gap-2 shrink-0">
-                {bot2?.statusBanner && (
-                  <span className="px-3 py-1 rounded-lg bg-sky-500/15 text-sky-300 text-xs font-medium">
-                    {bot2.statusBanner}
-                  </span>
-                )}
-                {bot2?.lastSync && (
-                  <span className="px-3 py-1 rounded-lg bg-emerald-500/15 text-emerald-300 text-xs font-medium">
-                    {bot2.lastSync}
-                  </span>
-                )}
               </div>
             </div>
+          )}
 
-            {bot2?.metrics?.length > 0 && (
-              <div className="grid grid-cols-1 md:grid-cols-3 gap-3">
-                {bot2.metrics.map((m, idx) => (
-                  <div key={idx} className="bg-[#0b0d12] border border-white/10 rounded-xl p-3.5">
-                    <div className="text-[11px] text-slate-400">{m.label}</div>
-                    <div className="text-lg font-bold text-white mt-1">
-                      {m.value} <span className="text-xs font-normal text-slate-400">{m.unit}</span>
-                    </div>
-                    <div className="text-[11px] text-amber-300 mt-1">{m.status}</div>
-                  </div>
-                ))}
+          {/* Category Filter */}
+          <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+            {!hideSectionSwitcher && (
+              <div className="flex gap-2">
+                <button
+                  onClick={() => {
+                    setBotSub('scripts');
+                    setCategoryFilter('');
+                  }}
+                  className={`px-3.5 py-2 rounded-xl text-xs font-semibold cursor-pointer ${
+                    botSub === 'scripts' ? 'bg-emerald-400 text-slate-950' : 'bg-[#12151c] text-slate-300 border border-white/10'
+                  }`}
+                >
+                  Kịch bản chốt đơn ({bot2?.scripts?.length || 0})
+                </button>
+                <button
+                  onClick={() => {
+                    setBotSub('insights');
+                    setCategoryFilter('');
+                  }}
+                  className={`px-3.5 py-2 rounded-xl text-xs font-semibold cursor-pointer ${
+                    botSub === 'insights' ? 'bg-sky-400 text-slate-950' : 'bg-[#12151c] text-slate-300 border border-white/10'
+                  }`}
+                >
+                  Insight khách hàng ({bot2?.insights?.length || 0})
+                </button>
               </div>
             )}
-          </div>
-
-          {/* Khối 7 / Khối 8 Toggle + Category Filter */}
-          <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3">
-            <div className="flex gap-2">
-              <button
-                onClick={() => {
-                  setBotSub('scripts');
-                  setCategoryFilter('');
-                }}
-                className={`px-3.5 py-2 rounded-xl text-xs font-semibold cursor-pointer ${
-                  botSub === 'scripts' ? 'bg-emerald-400 text-slate-950' : 'bg-[#12151c] text-slate-300 border border-white/10'
-                }`}
-              >
-                Khối 8: Kịch bản Chốt đơn ({bot2?.scripts?.length || 0})
-              </button>
-              <button
-                onClick={() => {
-                  setBotSub('insights');
-                  setCategoryFilter('');
-                }}
-                className={`px-3.5 py-2 rounded-xl text-xs font-semibold cursor-pointer ${
-                  botSub === 'insights' ? 'bg-sky-400 text-slate-950' : 'bg-[#12151c] text-slate-300 border border-white/10'
-                }`}
-              >
-                Khối 7: Insight Khách hàng ({bot2?.insights?.length || 0})
-              </button>
-            </div>
 
             <select
               value={categoryFilter}

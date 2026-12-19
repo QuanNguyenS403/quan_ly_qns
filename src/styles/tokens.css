@@ -1,0 +1,39 @@
+:root {
+  /* Core surfaces (QNS Dark Obsidian) */
+  --qns-bg-canvas: #0b0d11;
+  --qns-bg-sidebar: #0f1218;
+  --qns-bg-surface: #12151c;
+  --qns-bg-elevated: #171b24;
+  --qns-bg-input: #0b0d12;
+
+  /* Borders */
+  --qns-border-subtle: rgba(255, 255, 255, 0.10);
+  --qns-border-strong: rgba(255, 255, 255, 0.18);
+
+  /* Text tokens (>= 4.5:1 contrast on #12151c and #0b0d11) */
+  --qns-text-primary: #f8fafc;
+  --qns-text-secondary: #cbd5e1;
+  --qns-text-muted: #94a3b8;
+
+  /* Brand Amber / Gold */
+  --qns-accent: #fbbf24;
+  --qns-accent-hover: #fcd34d;
+  --qns-accent-soft: rgba(251, 191, 36, 0.14);
+  --qns-accent-border: rgba(251, 191, 36, 0.32);
+
+  /* Semantic tokens */
+  --qns-success: #34d399;
+  --qns-warning: #fbbf24;
+  --qns-danger: #fb7185;
+  --qns-info: #38bdf8;
+
+  /* Typography */
+  --qns-font-sans: 'Plus Jakarta Sans', system-ui, -apple-system, sans-serif;
+  --qns-font-serif: 'Cormorant Garamond', Georgia, serif;
+  --qns-text-min: 12px;
+
+  /* Radii & Spacing */
+  --qns-radius-card: 16px;
+  --qns-radius-control: 12px;
+  --qns-radius-badge: 8px;
+}

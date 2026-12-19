@@ -277,10 +277,128 @@ export function createApp(db) {
     });
   });
 
+  // --- META & GLOBAL SEARCH ---
+  app.get('/api/meta/sync-brief', requireAuth, (req, res) => {
+    const sources = db.prepare('SELECT last_synced_at, last_status FROM sheet_sources').all();
+    const lastSyncedAt = sources
+      .map((s) => s.last_synced_at)
+      .filter(Boolean)
+      .sort()
+      .pop() || null;
+    const issueCount = sources.filter((s) => s.last_status !== 'success').length;
+    res.json({
+      lastSyncedAt,
+      hasIssues: issueCount > 0,
+      issueCount,
+    });
+  });
+
+  app.get('/api/search', requireAuth, (req, res) => {
+    const q = (req.query.q || '').toString().trim().toLowerCase();
+    if (!q) {
+      return res.json({ orders: [], customers: [], products: [], creators: [] });
+    }
+    const like = `%${q}%`;
+    const orders = db
+      .prepare(
+        `SELECT order_code, customer_name, phone, products_summary, total_amount, order_status, order_date
+         FROM orders
+         WHERE lower(COALESCE(order_code,'')) LIKE ?
+            OR lower(COALESCE(customer_name,'')) LIKE ?
+            OR lower(COALESCE(phone,'')) LIKE ?
+            OR lower(COALESCE(products_summary,'')) LIKE ?
+         ORDER BY order_date DESC, order_time DESC
+         LIMIT 6`
+      )
+      .all(like, like, like, like);
+
+    const customers = db
+      .prepare(
+        `SELECT id, name, phone, email, province, total_orders, total_spent
+         FROM customers
+         WHERE lower(COALESCE(name,'')) LIKE ?
+            OR lower(COALESCE(phone,'')) LIKE ?
+            OR lower(COALESCE(email,'')) LIKE ?
+         ORDER BY total_spent DESC
+         LIMIT 6`
+      )
+      .all(like, like, like);
+
+    const products = db
+      .prepare(
+        `SELECT id, slug, name, collection, price, total_stock, fabric
+         FROM products
+         WHERE lower(COALESCE(name,'')) LIKE ?
+            OR lower(COALESCE(id,'')) LIKE ?
+            OR lower(COALESCE(collection,'')) LIKE ?
+            OR lower(COALESCE(fabric,'')) LIKE ?
+         ORDER BY price DESC
+         LIMIT 6`
+      )
+      .all(like, like, like, like);
+
+    // Search creators (temporary fallback to dynamic_sheet_tabs until Stage 2 normalized creators table)
+    const creators = [];
+    const hasCreatorsTable = db
+      .prepare("SELECT name FROM sqlite_master WHERE type='table' AND name='creators'")
+      .get();
+    if (hasCreatorsTable) {
+      const cRows = db
+        .prepare(
+          `SELECT id, creator_type, name, tiktok_id, niche
+           FROM creators
+           WHERE lower(COALESCE(name,'')) LIKE ?
+              OR lower(COALESCE(tiktok_id,'')) LIKE ?
+              OR lower(COALESCE(niche,'')) LIKE ?
+           LIMIT 6`
+        )
+        .all(like, like, like);
+      creators.push(...cRows);
+    } else {
+      const master = extractMasterSheetData(db);
+      for (const k of master.kols || []) {
+        const name = k['Tên Trong Danh Sách'] || '';
+        const niche = k['Lĩnh Vực / Nội Dung'] || '';
+        if (name.toLowerCase().includes(q) || niche.toLowerCase().includes(q)) {
+          creators.push({ creator_type: 'KOL', name, tiktok_id: k['Tiktok'] || '', niche });
+          if (creators.length >= 6) break;
+        }
+      }
+      if (creators.length < 6) {
+        for (const k of master.kocs || []) {
+          const name = k['Tên kênh'] || '';
+          const tid = k['TikTok ID'] || '';
+          const niche = k['Ngành hàng / Sản phẩm chính'] || '';
+          if (name.toLowerCase().includes(q) || tid.toLowerCase().includes(q) || niche.toLowerCase().includes(q)) {
+            creators.push({ creator_type: 'KOC', name, tiktok_id: tid, niche });
+            if (creators.length >= 6) break;
+          }
+        }
+      }
+    }
+
+    res.json({ orders, customers, products, creators });
+  });
+
   // --- PRODUCTS ---
   app.get('/api/products', requireAuth, (req, res) => {
     const q = (req.query.q || '').toString().trim().toLowerCase();
-    let rows = db.prepare('SELECT * FROM products ORDER BY price DESC, name ASC').all();
+    const collection = (req.query.collection || '').toString().trim();
+    const source = (req.query.source || '').toString().trim();
+    const stockState = (req.query.stockState || '').toString().trim();
+    const sortBy = (req.query.sortBy || 'price').toString();
+    const sortDir = req.query.sortDir === 'asc' ? 'ASC' : 'DESC';
+    const page = Math.max(1, Number(req.query.page) || 1);
+    const pageSize = Math.min(200, Math.max(1, Number(req.query.pageSize) || 50));
+
+    let rows = db.prepare('SELECT * FROM products').all();
+    if (collection) rows = rows.filter((r) => r.collection === collection);
+    if (source) rows = rows.filter((r) => r.source === source);
+    if (stockState === 'out') rows = rows.filter((r) => (Number(r.total_stock) || 0) <= 0);
+    if (stockState === 'low') rows = rows.filter((r) => {
+      const s = Number(r.total_stock) || 0;
+      return s > 0 && s < 10;
+    });
     if (q) {
       rows = rows.filter(
         (r) =>
@@ -290,7 +408,24 @@ export function createApp(db) {
           (r.fabric || '').toLowerCase().includes(q)
       );
     }
-    res.json({ products: rows });
+
+    rows.sort((a, b) => {
+      const mul = sortDir === 'ASC' ? 1 : -1;
+      if (sortBy === 'name') return mul * String(a.name || '').localeCompare(String(b.name || ''), 'vi');
+      if (sortBy === 'total_stock') return mul * ((Number(a.total_stock) || 0) - (Number(b.total_stock) || 0));
+      if (sortBy === 'updated_at') return mul * String(a.updated_at || '').localeCompare(String(b.updated_at || ''));
+      return mul * ((Number(a.price) || 0) - (Number(b.price) || 0));
+    });
+
+    const total = rows.length;
+    const totalPages = Math.max(1, Math.ceil(total / pageSize));
+    const safePage = Math.min(page, totalPages);
+    const paged = rows.slice((safePage - 1) * pageSize, safePage * pageSize);
+
+    res.json({
+      products: paged,
+      pagination: { page: safePage, pageSize, total, totalPages },
+    });
   });
 
   app.post('/api/products', requireAuth, (req, res) => {
@@ -398,10 +533,27 @@ export function createApp(db) {
     const q = (req.query.q || '').toString().trim().toLowerCase();
     const status = (req.query.status || '').toString().trim();
     const paymentStatus = (req.query.paymentStatus || '').toString().trim();
+    const province = (req.query.province || '').toString().trim();
+    const voucher = (req.query.voucher || '').toString().trim();
+    const source = (req.query.source || '').toString().trim();
+    const hasTracking = (req.query.hasTracking || '').toString().trim();
+    const from = (req.query.from || '').toString().trim();
+    const to = (req.query.to || '').toString().trim();
+    const sortBy = (req.query.sortBy || 'order_date').toString();
+    const sortDir = req.query.sortDir === 'asc' ? 'ASC' : 'DESC';
+    const page = Math.max(1, Number(req.query.page) || 1);
+    const pageSize = Math.min(200, Math.max(1, Number(req.query.pageSize) || 25));
 
     let rows = db.prepare('SELECT * FROM orders ORDER BY order_date DESC, order_time DESC').all();
     if (status) rows = rows.filter((r) => r.order_status === status);
     if (paymentStatus) rows = rows.filter((r) => r.payment_status === paymentStatus);
+    if (province) rows = rows.filter((r) => (r.province || '') === province);
+    if (voucher) rows = rows.filter((r) => (r.voucher_code || '') === voucher);
+    if (source) rows = rows.filter((r) => (r.source || '') === source);
+    if (hasTracking === 'yes') rows = rows.filter((r) => Boolean((r.tracking_code || '').trim()));
+    if (hasTracking === 'no') rows = rows.filter((r) => !(r.tracking_code || '').trim());
+    if (from) rows = rows.filter((r) => (r.order_date || '') >= from);
+    if (to) rows = rows.filter((r) => (r.order_date || '') <= to);
     if (q) {
       rows = rows.filter(
         (r) =>
@@ -412,7 +564,26 @@ export function createApp(db) {
           (r.email || '').toLowerCase().includes(q)
       );
     }
-    res.json({ orders: rows });
+
+    rows.sort((a, b) => {
+      const mul = sortDir === 'ASC' ? 1 : -1;
+      if (sortBy === 'total_amount') return mul * ((Number(a.total_amount) || 0) - (Number(b.total_amount) || 0));
+      if (sortBy === 'customer_name') return mul * String(a.customer_name || '').localeCompare(String(b.customer_name || ''), 'vi');
+      if (sortBy === 'order_code') return mul * String(a.order_code || '').localeCompare(String(b.order_code || ''));
+      const da = `${a.order_date || ''} ${a.order_time || ''}`;
+      const dbStr = `${b.order_date || ''} ${b.order_time || ''}`;
+      return mul * da.localeCompare(dbStr);
+    });
+
+    const total = rows.length;
+    const totalPages = Math.max(1, Math.ceil(total / pageSize));
+    const safePage = Math.min(page, totalPages);
+    const paged = rows.slice((safePage - 1) * pageSize, safePage * pageSize);
+
+    res.json({
+      orders: paged,
+      pagination: { page: safePage, pageSize, total, totalPages },
+    });
   });
 
   app.get('/api/orders/:orderCode', requireAuth, (req, res) => {
@@ -450,17 +621,61 @@ export function createApp(db) {
   // --- CUSTOMERS ---
   app.get('/api/customers', requireAuth, (req, res) => {
     const q = (req.query.q || '').toString().trim().toLowerCase();
+    const province = (req.query.province || '').toString().trim();
+    const tag = (req.query.tag || '').toString().trim().toLowerCase();
+    const repeatOnly = req.query.repeatOnly === '1';
+    const sortBy = (req.query.sortBy || 'total_spent').toString();
+    const sortDir = req.query.sortDir === 'asc' ? 'ASC' : 'DESC';
+    const page = Math.max(1, Number(req.query.page) || 1);
+    const pageSize = Math.min(200, Math.max(1, Number(req.query.pageSize) || 25));
+
     let rows = db.prepare('SELECT * FROM customers ORDER BY total_spent DESC, total_orders DESC').all();
+    if (province) rows = rows.filter((r) => (r.province || '') === province);
+    if (tag) rows = rows.filter((r) => (r.tags || '').toLowerCase().includes(tag));
+    if (repeatOnly) rows = rows.filter((r) => (Number(r.total_orders) || 0) >= 2);
     if (q) {
       rows = rows.filter(
         (r) =>
           (r.name || '').toLowerCase().includes(q) ||
           (r.phone || '').toLowerCase().includes(q) ||
           (r.email || '').toLowerCase().includes(q) ||
-          (r.province || '').toLowerCase().includes(q)
+          (r.province || '').toLowerCase().includes(q) ||
+          (r.tags || '').toLowerCase().includes(q)
       );
     }
-    res.json({ customers: rows });
+
+    rows.sort((a, b) => {
+      const mul = sortDir === 'ASC' ? 1 : -1;
+      if (sortBy === 'total_orders') return mul * ((Number(a.total_orders) || 0) - (Number(b.total_orders) || 0));
+      if (sortBy === 'last_order_date') return mul * String(a.last_order_date || '').localeCompare(String(b.last_order_date || ''));
+      if (sortBy === 'name') return mul * String(a.name || '').localeCompare(String(b.name || ''), 'vi');
+      return mul * ((Number(a.total_spent) || 0) - (Number(b.total_spent) || 0));
+    });
+
+    const total = rows.length;
+    const totalPages = Math.max(1, Math.ceil(total / pageSize));
+    const safePage = Math.min(page, totalPages);
+    const paged = rows.slice((safePage - 1) * pageSize, safePage * pageSize);
+
+    res.json({
+      customers: paged,
+      pagination: { page: safePage, pageSize, total, totalPages },
+    });
+  });
+
+  app.get('/api/customers/:id', requireAuth, (req, res) => {
+    const id = Number(req.params.id);
+    const customer = db.prepare('SELECT * FROM customers WHERE id = ?').get(id);
+    if (!customer) return res.status(404).json({ error: 'Không tìm thấy khách hàng' });
+    const orders = db
+      .prepare(
+        `SELECT * FROM orders
+         WHERE (phone IS NOT NULL AND phone = ?)
+            OR (email IS NOT NULL AND lower(email) = lower(?))
+         ORDER BY order_date DESC, order_time DESC`
+      )
+      .all(customer.phone || '__none__', customer.email || '__none__');
+    res.json({ customer, orders });
   });
 
   app.patch('/api/customers/:id', requireAuth, (req, res) => {
