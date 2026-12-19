@@ -2,8 +2,9 @@ import React from 'react';
 import { useOutletContext, Link } from 'react-router-dom';
 import { ShieldAlert } from 'lucide-react';
 import PageHeader from '../components/ui/PageHeader';
-import SyncSheetsTab from '../components/SyncSheetsTab';
-import SettingsTab from '../components/SettingsTab';
+import SystemSyncPage from './SystemSyncPage';
+import SystemApiKeysPage from './SystemApiKeysPage';
+import SystemUsersSecurityPage from './SystemUsersSecurityPage';
 
 const SYSTEM_META = {
   sync: {
@@ -36,10 +37,7 @@ export default function SystemPage({ mode }) {
           <p className="text-xs text-slate-300 max-w-md">
             Khu vực Hệ thống chỉ dành cho Quản trị viên. Vui lòng quay lại trang làm việc của bạn.
           </p>
-          <Link
-            to="/tong-quan"
-            className="px-4 py-2.5 rounded-xl bg-amber-400 text-slate-950 text-xs font-semibold"
-          >
+          <Link to="/tong-quan" className="px-4 py-2.5 rounded-xl bg-amber-400 text-slate-950 text-xs font-semibold">
             Về Tổng quan
           </Link>
         </div>
@@ -56,9 +54,11 @@ export default function SystemPage({ mode }) {
         lastUpdatedAt={syncBrief?.lastSyncedAt}
       />
       {mode === 'users' ? (
-        <SettingsTab currentUser={user} />
+        <SystemUsersSecurityPage currentUser={user} />
+      ) : mode === 'api' ? (
+        <SystemApiKeysPage />
       ) : (
-        <SyncSheetsTab onRefreshAll={triggerRefresh} currentUser={user} />
+        <SystemSyncPage onRefreshAll={triggerRefresh} />
       )}
     </div>
   );

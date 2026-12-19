@@ -14,6 +14,7 @@ import {
   extractMasterSheetData,
   syncEvents,
 } from './sync.js';
+import { registerModuleRoutes } from './routesModules.js';
 
 const SESSION_COOKIE = 'qns_session';
 const SESSION_TTL_DAYS = 7;
@@ -68,6 +69,27 @@ export function createApp(db) {
       return res.status(403).json({ error: 'Chỉ quản trị viên mới có quyền thực hiện thao tác này.' });
     }
     next();
+  }
+
+  function requireWrite(req, res, next) {
+    if (!req.user || req.user.role === 'viewer') {
+      return res.status(403).json({ error: 'Tài khoản chỉ xem không có quyền chỉnh sửa dữ liệu.' });
+    }
+    next();
+  }
+
+  function writeAudit(req, action, entityType, entityId, oldVal, newVal) {
+    db.prepare(
+      'INSERT INTO audit_log (user_id, user_email, action, entity_type, entity_id, old_value_json, new_value_json) VALUES (?, ?, ?, ?, ?, ?, ?)'
+    ).run(
+      req.user?.id || null,
+      req.user?.email || '',
+      action,
+      entityType,
+      String(entityId),
+      oldVal ? JSON.stringify(oldVal) : null,
+      newVal ? JSON.stringify(newVal) : null
+    );
   }
 
   // Public health check
@@ -150,12 +172,14 @@ export function createApp(db) {
       return res.status(400).json({ error: 'Thiếu thông tin hoặc mật khẩu < 6 ký tự.' });
     }
     const normalizedEmail = String(email).trim().toLowerCase();
+    const safeRole = ['admin', 'staff', 'viewer'].includes(role) ? role : 'staff';
     try {
       const info = db
         .prepare('INSERT INTO users (email, name, role, password_hash) VALUES (?, ?, ?, ?)')
-        .run(normalizedEmail, String(name).trim(), role === 'admin' ? 'admin' : 'staff', hashPassword(String(password)));
+        .run(normalizedEmail, String(name).trim(), safeRole, hashPassword(String(password)));
+      writeAudit(req, 'create', 'user', String(info.lastInsertRowid), null, { email: normalizedEmail, role: safeRole });
       res.status(201).json({
-        user: { id: info.lastInsertRowid, email: normalizedEmail, name: String(name).trim(), role: role === 'admin' ? 'admin' : 'staff' },
+        user: { id: info.lastInsertRowid, email: normalizedEmail, name: String(name).trim(), role: safeRole },
       });
     } catch (e) {
       res.status(409).json({ error: 'Email tài khoản đã tồn tại.' });
@@ -502,14 +526,33 @@ export function createApp(db) {
     const page = Math.max(1, Number(req.query.page) || 1);
     const pageSize = Math.min(200, Math.max(1, Number(req.query.pageSize) || 50));
 
-    let rows = db.prepare('SELECT * FROM products').all();
+    let rows = db
+      .prepare(
+        `SELECT p.*, COALESCE(pm.sold_qty, 0) AS sold_qty, COALESCE(pm.sold_revenue, 0) AS sold_revenue,
+                COALESCE(pm.unit_cost, 0) AS unit_cost, pm.gross_profit
+         FROM products p
+         LEFT JOIN v_product_metrics pm ON pm.product_id = p.id`
+      )
+      .all();
+    const collections = [...new Set(rows.map((r) => r.collection).filter(Boolean))];
+    const variantsByProd = new Map();
+    for (const v of db.prepare('SELECT * FROM product_variants ORDER BY id ASC').all()) {
+      if (!variantsByProd.has(v.product_id)) variantsByProd.set(v.product_id, []);
+      variantsByProd.get(v.product_id).push(v);
+    }
+    rows = rows.map((r) => ({ ...r, variants: variantsByProd.get(r.id) || [] }));
+
     if (collection) rows = rows.filter((r) => r.collection === collection);
     if (source) rows = rows.filter((r) => r.source === source);
     if (stockState === 'out') rows = rows.filter((r) => (Number(r.total_stock) || 0) <= 0);
-    if (stockState === 'low') rows = rows.filter((r) => {
-      const s = Number(r.total_stock) || 0;
-      return s > 0 && s < 10;
-    });
+    if (stockState === 'low') {
+      const thresh = Number(db.prepare("SELECT value FROM app_settings WHERE key = 'low_stock_threshold'").get()?.value || 5);
+      rows = rows.filter((r) => {
+        const s = Number(r.total_stock) || 0;
+        const hasLowVar = (r.variants || []).some((v) => v.stock > 0 && v.stock < thresh);
+        return (s > 0 && s < thresh * 2) || hasLowVar;
+      });
+    }
     if (q) {
       rows = rows.filter(
         (r) =>
@@ -535,11 +578,27 @@ export function createApp(db) {
 
     res.json({
       products: paged,
+      collections,
       pagination: { page: safePage, pageSize, total, totalPages },
     });
   });
 
-  app.post('/api/products', requireAuth, (req, res) => {
+  app.get('/api/products/:id', requireAuth, (req, res) => {
+    const product = db
+      .prepare(
+        `SELECT p.*, COALESCE(pm.sold_qty, 0) AS sold_qty, COALESCE(pm.sold_revenue, 0) AS sold_revenue,
+                COALESCE(pm.unit_cost, 0) AS unit_cost, pm.gross_profit
+         FROM products p
+         LEFT JOIN v_product_metrics pm ON pm.product_id = p.id
+         WHERE p.id = ?`
+      )
+      .get(req.params.id);
+    if (!product) return res.status(404).json({ error: 'Không tìm thấy sản phẩm' });
+    const variants = db.prepare('SELECT * FROM product_variants WHERE product_id = ? ORDER BY id ASC').all(req.params.id);
+    res.json({ product: { ...product, variants } });
+  });
+
+  app.post('/api/products', requireAuth, requireWrite, (req, res) => {
     const p = req.body || {};
     if (!p.name) return res.status(400).json({ error: 'Thiếu tên sản phẩm' });
     const id =
@@ -602,7 +661,7 @@ export function createApp(db) {
     res.status(201).json({ product: saved });
   });
 
-  app.put('/api/products/:id', requireAuth, (req, res) => {
+  app.put('/api/products/:id', requireAuth, requireWrite, (req, res) => {
     const existing = db.prepare('SELECT * FROM products WHERE id = ?').get(req.params.id);
     if (!existing) return res.status(404).json({ error: 'Không tìm thấy sản phẩm' });
     const p = { ...existing, ...(req.body || {}) };
@@ -634,8 +693,10 @@ export function createApp(db) {
     res.json({ product: db.prepare('SELECT * FROM products WHERE id = ?').get(req.params.id) });
   });
 
-  app.delete('/api/products/:id', requireAuth, (req, res) => {
+  app.delete('/api/products/:id', requireAuth, requireAdmin, (req, res) => {
+    const existing = db.prepare('SELECT * FROM products WHERE id = ?').get(req.params.id);
     db.prepare('DELETE FROM products WHERE id = ?').run(req.params.id);
+    if (existing) writeAudit(req, 'delete', 'product', req.params.id, existing, null);
     res.json({ ok: true });
   });
 
@@ -701,10 +762,16 @@ export function createApp(db) {
     const order = db.prepare('SELECT * FROM orders WHERE order_code = ?').get(req.params.orderCode);
     if (!order) return res.status(404).json({ error: 'Không tìm thấy đơn hàng' });
     const items = db.prepare('SELECT * FROM order_items WHERE order_code = ?').all(req.params.orderCode);
-    res.json({ order, items });
+    const customer = order.customer_id
+      ? db.prepare('SELECT id, name, phone, email, province, total_orders, total_spent FROM customers WHERE id = ?').get(order.customer_id)
+      : null;
+    const auditHistory = db
+      .prepare("SELECT id, user_email, action, old_value_json, new_value_json, created_at FROM audit_log WHERE entity_type = 'order' AND entity_id = ? ORDER BY id DESC LIMIT 20")
+      .all(req.params.orderCode);
+    res.json({ order, items, customer, auditHistory });
   });
 
-  app.patch('/api/orders/:orderCode', requireAuth, (req, res) => {
+  app.patch('/api/orders/:orderCode', requireAuth, requireWrite, (req, res) => {
     const existing = db.prepare('SELECT * FROM orders WHERE order_code = ?').get(req.params.orderCode);
     if (!existing) return res.status(404).json({ error: 'Không tìm thấy đơn hàng' });
     const b = req.body || {};
@@ -811,7 +878,7 @@ export function createApp(db) {
     res.json({ customer, orders });
   });
 
-  app.patch('/api/customers/:id', requireAuth, (req, res) => {
+  app.patch('/api/customers/:id', requireAuth, requireWrite, (req, res) => {
     const id = Number(req.params.id);
     const existing = db.prepare('SELECT * FROM customers WHERE id = ?').get(id);
     if (!existing) return res.status(404).json({ error: 'Không tìm thấy khách hàng' });
@@ -841,7 +908,7 @@ export function createApp(db) {
     res.json({ notes: rows });
   });
 
-  app.post('/api/notes', requireAuth, (req, res) => {
+  app.post('/api/notes', requireAuth, requireWrite, (req, res) => {
     const { category, title, content, status, priority, tags } = req.body || {};
     if (!title) return res.status(400).json({ error: 'Thiếu tiêu đề ghi chú' });
     const info = db
@@ -860,7 +927,7 @@ export function createApp(db) {
     res.status(201).json({ note: db.prepare('SELECT * FROM notes_items WHERE id = ?').get(info.lastInsertRowid) });
   });
 
-  app.patch('/api/notes/:id', requireAuth, (req, res) => {
+  app.patch('/api/notes/:id', requireAuth, requireWrite, (req, res) => {
     const id = Number(req.params.id);
     const existing = db.prepare('SELECT * FROM notes_items WHERE id = ?').get(id);
     if (!existing) return res.status(404).json({ error: 'Không tìm thấy ghi chú' });
@@ -887,7 +954,7 @@ export function createApp(db) {
     res.json({ note: db.prepare('SELECT * FROM notes_items WHERE id = ?').get(id) });
   });
 
-  app.delete('/api/notes/:id', requireAuth, (req, res) => {
+  app.delete('/api/notes/:id', requireAuth, requireWrite, (req, res) => {
     db.prepare('DELETE FROM notes_items WHERE id = ?').run(Number(req.params.id));
     res.json({ ok: true });
   });
@@ -1088,6 +1155,8 @@ export function createApp(db) {
     ).run('Khoá đồng bộ chính', 'apps_script', newKey.slice(0, 10), hashToken(newKey), req.user.id);
     res.json({ webhookKey: newKey });
   });
+
+  registerModuleRoutes(app, db, { requireAuth, requireAdmin, requireWrite, writeAudit });
 
   // Always block search engine indexing even before/without dist build
   const appRoot = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');

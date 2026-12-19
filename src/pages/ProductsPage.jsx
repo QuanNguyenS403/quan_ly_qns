@@ -17,6 +17,7 @@ export default function ProductsPage() {
   const { user, refreshTick, triggerRefresh, syncBrief } = useOutletContext();
 
   const [products, setProducts] = useState([]);
+  const [collections, setCollections] = useState([]);
   const [pagination, setPagination] = useState({ page: 1, pageSize: 25, total: 0, totalPages: 1 });
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState('');
@@ -25,6 +26,7 @@ export default function ProductsPage() {
   const [saving, setSaving] = useState(false);
 
   const q = searchParams.get('q') || '';
+  const collection = searchParams.get('collection') || '';
   const source = searchParams.get('source') || '';
   const stockState = searchParams.get('stockState') || '';
   const sortBy = searchParams.get('sortBy') || 'price';
@@ -55,18 +57,20 @@ export default function ProductsPage() {
         sortBy,
         sortDir,
         ...(q ? { q } : {}),
+        ...(collection ? { collection } : {}),
         ...(source ? { source } : {}),
         ...(stockState ? { stockState } : {}),
       });
       const data = await apiFetch(`/api/products?${qs.toString()}`);
       setProducts(data.products || []);
+      setCollections(data.collections || []);
       setPagination(data.pagination || { page: 1, pageSize, total: (data.products || []).length, totalPages: 1 });
     } catch (err) {
       setError(err.message || 'Không thể tải danh sách sản phẩm');
     } finally {
       setLoading(false);
     }
-  }, [page, pageSize, sortBy, sortDir, q, source, stockState]);
+  }, [page, pageSize, sortBy, sortDir, q, collection, source, stockState]);
 
   useEffect(() => {
     loadProducts();
@@ -162,9 +166,31 @@ export default function ProductsPage() {
             <span className={`font-semibold ${p.total_stock > 0 ? 'text-emerald-300' : 'text-rose-300'}`}>
               {p.total_stock || 0} bộ
             </span>
-            {p.stock_detail && <div className="text-xs text-slate-400 max-w-xs truncate">{p.stock_detail}</div>}
+            {(p.variants || []).length > 0 ? (
+              <div className="text-xs text-slate-400">
+                {p.variants.map((v) => `${v.color} (${v.size}): ${v.stock}`).join(' · ')}
+              </div>
+            ) : (
+              p.stock_detail && <div className="text-xs text-slate-400 max-w-xs truncate">{p.stock_detail}</div>
+            )}
           </div>
         ),
+      },
+      {
+        key: 'gross_profit',
+        label: 'Đã bán & Lãi gộp',
+        render: (p) => (
+          <div className="text-xs">
+            <div className="text-white">Đã bán: <strong>{p.sold_qty || 0}</strong> bộ</div>
+            <div className="text-slate-400">
+              Giá vốn: {p.unit_cost > 0 ? formatVND(p.unit_cost) : '—'}
+            </div>
+            {p.gross_profit != null && (
+              <div className="text-emerald-300 font-semibold">Lãi gộp: {formatVND(p.gross_profit)}/bộ</div>
+            )}
+          </div>
+        ),
+        exportValue: (p) => p.gross_profit ?? '',
       },
       {
         key: 'fabric',
@@ -273,6 +299,14 @@ export default function ProductsPage() {
         searchPlaceholder="Tìm theo tên bộ pyjama, mã sản phẩm, chất liệu..."
         filters={[
           {
+            key: 'collection',
+            label: 'Bộ sưu tập',
+            allLabel: 'Tất cả bộ sưu tập',
+            value: collection,
+            onChange: (val) => updateParam({ collection: val }),
+            options: collections.map((c) => ({ value: c, label: c })),
+          },
+          {
             key: 'source',
             label: 'Nguồn dữ liệu',
             allLabel: 'Tất cả nguồn',
@@ -307,7 +341,7 @@ export default function ProductsPage() {
           const [sb, sd] = val.split(':');
           updateParam({ sortBy: sb, sortDir: sd });
         }}
-        hasActiveFilters={Boolean(q || source || stockState)}
+        hasActiveFilters={Boolean(q || collection || source || stockState)}
         onReset={() => setSearchParams(new URLSearchParams(), { replace: true })}
       />
 

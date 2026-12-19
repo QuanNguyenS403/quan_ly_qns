@@ -23,9 +23,11 @@ export default function CustomersPage() {
 
   const [detail, setDetail] = useState(null);
   const [customerOrders, setCustomerOrders] = useState([]);
+  const [mergeTargetId, setMergeTargetId] = useState('');
   const [saving, setSaving] = useState(false);
 
   const q = searchParams.get('q') || '';
+  const province = searchParams.get('province') || '';
   const repeatOnly = searchParams.get('repeatOnly') || '';
   const sortBy = searchParams.get('sortBy') || 'total_spent';
   const sortDir = searchParams.get('sortDir') || 'desc';
@@ -55,6 +57,7 @@ export default function CustomersPage() {
         sortBy,
         sortDir,
         ...(q ? { q } : {}),
+        ...(province ? { province } : {}),
         ...(repeatOnly ? { repeatOnly } : {}),
       });
       const data = await apiFetch(`/api/customers?${qs.toString()}`);
@@ -65,7 +68,7 @@ export default function CustomersPage() {
     } finally {
       setLoading(false);
     }
-  }, [page, pageSize, sortBy, sortDir, q, repeatOnly]);
+  }, [page, pageSize, sortBy, sortDir, q, province, repeatOnly]);
 
   useEffect(() => {
     loadCustomers();
@@ -111,6 +114,27 @@ export default function CustomersPage() {
     }
   }
 
+  async function handleMerge() {
+    if (!detail || !mergeTargetId) return;
+    if (!confirm('Gộp hồ sơ đã chọn vào khách hàng này? Toàn bộ đơn hàng sẽ được chuyển sang hồ sơ chính.')) return;
+    setSaving(true);
+    try {
+      await apiFetch('/api/customers/merge', {
+        method: 'POST',
+        body: JSON.stringify({ primaryId: detail.id, duplicateId: Number(mergeTargetId) }),
+      });
+      setMergeTargetId('');
+      loadCustomers();
+      triggerRefresh();
+      navigate({ pathname: '/khach-hang', search: searchParams.toString() });
+    } catch (err) {
+      alert(err.message);
+    } finally {
+      setSaving(false);
+    }
+  }
+
+  const provinces = useMemo(() => [...new Set(customers.map((c) => c.province).filter(Boolean))], [customers]);
   const stats = useMemo(() => {
     const repeatCount = customers.filter((c) => (Number(c.total_orders) || 0) >= 2).length;
     const totalSpent = customers.reduce((s, c) => s + (Number(c.total_spent) || 0), 0);
@@ -235,6 +259,14 @@ export default function CustomersPage() {
             onChange: (val) => updateParam({ repeatOnly: val }),
             options: [{ value: '1', label: 'Khách quen (từ 2 đơn)' }],
           },
+          {
+            key: 'province',
+            label: 'Tỉnh / TP',
+            allLabel: 'Tất cả tỉnh/TP',
+            value: province,
+            onChange: (val) => updateParam({ province: val }),
+            options: provinces.map((p) => ({ value: p, label: p })),
+          },
         ]}
         sortOptions={[
           { value: 'total_spent:desc', label: 'Chi tiêu cao → thấp' },
@@ -247,7 +279,7 @@ export default function CustomersPage() {
           const [sb, sd] = val.split(':');
           updateParam({ sortBy: sb, sortDir: sd });
         }}
-        hasActiveFilters={Boolean(q || repeatOnly)}
+        hasActiveFilters={Boolean(q || province || repeatOnly)}
         onReset={() => setSearchParams(new URLSearchParams(), { replace: true })}
       />
 
@@ -357,6 +389,36 @@ export default function CustomersPage() {
                 )}
               </div>
             </form>
+
+            {canEdit && customers.filter((c) => c.id !== detail.id).length > 0 && (
+              <div className="pt-3 border-t border-white/10 space-y-2 text-xs">
+                <div className="text-slate-300 font-semibold">Gộp khách hàng trùng SĐT / Email</div>
+                <div className="flex gap-2">
+                  <select
+                    value={mergeTargetId}
+                    onChange={(e) => setMergeTargetId(e.target.value)}
+                    className="qns-input flex-1 px-3 py-2"
+                  >
+                    <option value="">Chọn hồ sơ trùng để gộp vào hồ sơ này...</option>
+                    {customers
+                      .filter((c) => c.id !== detail.id)
+                      .map((c) => (
+                        <option key={c.id} value={c.id}>
+                          {c.name} · {c.phone || c.email || '—'} ({c.total_orders} đơn)
+                        </option>
+                      ))}
+                  </select>
+                  <button
+                    type="button"
+                    disabled={!mergeTargetId || saving}
+                    onClick={handleMerge}
+                    className="px-3.5 py-2 rounded-xl bg-white/10 hover:bg-white/15 text-amber-300 font-semibold disabled:opacity-40 cursor-pointer"
+                  >
+                    Gộp
+                  </button>
+                </div>
+              </div>
+            )}
           </div>
         )}
       </DetailDrawer>

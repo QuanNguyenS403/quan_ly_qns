@@ -29,11 +29,17 @@ export default function OrdersPage() {
 
   const [selected, setSelected] = useState(null);
   const [items, setItems] = useState([]);
+  const [linkedCustomer, setLinkedCustomer] = useState(null);
+  const [auditHistory, setAuditHistory] = useState([]);
+  const [facets, setFacets] = useState({ provinces: [], vouchers: [], sources: [] });
   const [saving, setSaving] = useState(false);
 
   const q = searchParams.get('q') || '';
   const status = searchParams.get('status') || '';
   const paymentStatus = searchParams.get('paymentStatus') || '';
+  const province = searchParams.get('province') || '';
+  const voucher = searchParams.get('voucher') || '';
+  const source = searchParams.get('source') || '';
   const hasTracking = searchParams.get('hasTracking') || '';
   const from = searchParams.get('from') || '';
   const to = searchParams.get('to') || '';
@@ -41,6 +47,10 @@ export default function OrdersPage() {
   const sortDir = searchParams.get('sortDir') || 'desc';
   const page = Number(searchParams.get('page')) || 1;
   const pageSize = Number(searchParams.get('pageSize')) || 25;
+
+  useEffect(() => {
+    apiFetch('/api/orders/facets').then(setFacets).catch(() => {});
+  }, [refreshTick]);
 
   const updateParam = useCallback(
     (patch) => {
@@ -70,6 +80,9 @@ export default function OrdersPage() {
         ...(q ? { q } : {}),
         ...(status ? { status } : {}),
         ...(paymentStatus ? { paymentStatus } : {}),
+        ...(province ? { province } : {}),
+        ...(voucher ? { voucher } : {}),
+        ...(source ? { source } : {}),
         ...(hasTracking ? { hasTracking } : {}),
         ...(from ? { from } : {}),
         ...(to ? { to } : {}),
@@ -82,7 +95,7 @@ export default function OrdersPage() {
     } finally {
       setLoading(false);
     }
-  }, [page, pageSize, sortBy, sortDir, q, status, paymentStatus, hasTracking, from, to]);
+  }, [page, pageSize, sortBy, sortDir, q, status, paymentStatus, province, voucher, source, hasTracking, from, to]);
 
   useEffect(() => {
     loadOrders();
@@ -93,6 +106,8 @@ export default function OrdersPage() {
     if (!orderCode) {
       setSelected(null);
       setItems([]);
+      setLinkedCustomer(null);
+      setAuditHistory([]);
       return;
     }
     let active = true;
@@ -101,6 +116,8 @@ export default function OrdersPage() {
         if (!active) return;
         setSelected(data.order);
         setItems(data.items || []);
+        setLinkedCustomer(data.customer || null);
+        setAuditHistory(data.auditHistory || []);
       })
       .catch(() => {
         if (!active) return;
@@ -305,6 +322,30 @@ export default function OrdersPage() {
             ],
           },
           {
+            key: 'province',
+            label: 'Tỉnh / TP',
+            allLabel: 'Tất cả tỉnh/TP',
+            value: province,
+            onChange: (val) => updateParam({ province: val }),
+            options: (facets.provinces || []).map((p) => ({ value: p, label: p })),
+          },
+          {
+            key: 'voucher',
+            label: 'Voucher',
+            allLabel: 'Tất cả voucher',
+            value: voucher,
+            onChange: (val) => updateParam({ voucher: val }),
+            options: (facets.vouchers || []).map((v) => ({ value: v, label: v })),
+          },
+          {
+            key: 'source',
+            label: 'Nguồn đơn',
+            allLabel: 'Tất cả nguồn',
+            value: source,
+            onChange: (val) => updateParam({ source: val }),
+            options: (facets.sources || []).map((s) => ({ value: s, label: getSourceLabel(s) })),
+          },
+          {
             key: 'from',
             type: 'date',
             label: 'Từ ngày',
@@ -330,7 +371,7 @@ export default function OrdersPage() {
           const [sb, sd] = val.split(':');
           updateParam({ sortBy: sb, sortDir: sd });
         }}
-        hasActiveFilters={Boolean(q || status || paymentStatus || hasTracking || from || to)}
+        hasActiveFilters={Boolean(q || status || paymentStatus || province || voucher || source || hasTracking || from || to)}
         onReset={() => setSearchParams(new URLSearchParams(), { replace: true })}
       />
 
@@ -364,8 +405,18 @@ export default function OrdersPage() {
       >
         {selected && (
           <div className="space-y-5">
-            <div className="p-4 rounded-xl bg-white/[0.03] border border-white/10 text-xs space-y-1.5">
-              <div className="text-slate-400">Địa chỉ giao hàng</div>
+            <div className="p-4 rounded-xl bg-white/[0.03] border border-white/10 text-xs space-y-2">
+              <div className="flex flex-wrap items-center justify-between gap-2">
+                <span className="text-slate-400">Khách hàng & Địa chỉ giao hàng</span>
+                {linkedCustomer && (
+                  <Link
+                    to={`/khach-hang/${linkedCustomer.id}`}
+                    className="text-amber-300 hover:underline font-semibold"
+                  >
+                    Mở hồ sơ khách ({linkedCustomer.total_orders} đơn) →
+                  </Link>
+                )}
+              </div>
               <div className="text-white font-medium">{selected.full_address || selected.address || '—'}</div>
               <div className="text-slate-300">
                 Email: <span>{selected.email || '—'}</span> · Nguồn:{' '}
@@ -395,7 +446,15 @@ export default function OrdersPage() {
                     <tbody className="divide-y divide-white/5">
                       {items.map((it) => (
                         <tr key={it.id}>
-                          <td className="p-3 text-white font-medium">{it.product_name}</td>
+                          <td className="p-3 text-white font-medium">
+                            {it.product_id ? (
+                              <Link to={`/san-pham/${encodeURIComponent(it.product_id)}`} className="text-amber-300 hover:underline">
+                                {it.product_name}
+                              </Link>
+                            ) : (
+                              it.product_name
+                            )}
+                          </td>
                           <td className="p-3 text-slate-300">{it.color} · {it.size}</td>
                           <td className="p-3 text-slate-300">{it.quantity}</td>
                           <td className="p-3 text-right text-amber-300 font-semibold">{formatVND(it.line_total)}</td>
@@ -403,6 +462,20 @@ export default function OrdersPage() {
                       ))}
                     </tbody>
                   </table>
+                </div>
+              </div>
+            )}
+
+            {auditHistory.length > 0 && (
+              <div>
+                <div className="text-xs font-semibold text-slate-200 mb-2">Lịch sử thay đổi</div>
+                <div className="space-y-1.5 max-h-36 overflow-y-auto">
+                  {auditHistory.map((h) => (
+                    <div key={h.id} className="p-2.5 rounded-lg bg-white/[0.02] border border-white/10 text-xs text-slate-300 flex justify-between gap-2">
+                      <span>{h.action === 'sheet_overwrite' ? 'Đồng bộ từ Sheet' : `${h.user_email} cập nhật`}</span>
+                      <span className="text-slate-400">{h.created_at}</span>
+                    </div>
+                  ))}
                 </div>
               </div>
             )}

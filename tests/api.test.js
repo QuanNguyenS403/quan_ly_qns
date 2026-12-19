@@ -805,3 +805,74 @@ test('Stage 3: Coverage report, Kế Toán column index fix, Sheet-wins conflict
     server.close();
   }
 });
+
+test('Stage 4: All 8 module groups APIs, cross-entity links, and viewer read-only enforcement', async () => {
+  const { db, server, baseUrl } = await startTestServer();
+  try {
+    ingestTabsAoa(db, 's1', [
+      {
+        sheetName: 'KOL',
+        aoa: [['STT', 'Tên Trong Danh Sách', 'Tiktok', 'Lĩnh Vực / Nội Dung'], [1, 'KOL Test', 'https://tiktok.com/@koltest', 'Thời trang']],
+      },
+      {
+        sheetName: 'Trả Job',
+        aoa: [['Họ và Tên', 'Loại Sản Phẩm', 'Tiktok', 'Link Tiktok'], ['KOL Test', 'FELIZ SET', '@koltest', 'https://tiktok.com/@koltest/video/1']],
+      },
+      {
+        sheetName: 'Homestay',
+        aoa: [['Tên Homestay', 'Địa Chỉ', 'Chi Phí'], ['Studio A', 'Ba Đình, Hà Nội', '500k']],
+      },
+    ]);
+
+    const login = await req(baseUrl, '/api/auth/login', {
+      method: 'POST',
+      body: { email: 'admin@quannguyens.com', password: process.env.ADMIN_PASSWORD || 'QnsAdmin@2026' },
+    });
+    const adminCookie = login.setCookie.split(';')[0];
+
+    // Check vouchers, costs, creators, studios, brand, content, projects, tasks
+    assert.equal((await req(baseUrl, '/api/vouchers', { cookie: adminCookie })).data.vouchers[0].code, 'QNS10');
+    assert.equal((await req(baseUrl, '/api/studios', { cookie: adminCookie })).data.studios.length, 1);
+    assert.ok((await req(baseUrl, '/api/brand', { cookie: adminCookie })).data.items.length >= 4);
+    assert.ok((await req(baseUrl, '/api/projects', { cookie: adminCookie })).data.projects.length >= 4);
+
+    // Creator profile joins jobs
+    const crList = await req(baseUrl, '/api/creators?type=KOL', { cookie: adminCookie });
+    assert.equal(crList.data.creators.length, 1);
+    const crDetail = await req(baseUrl, `/api/creators/${crList.data.creators[0].id}`, { cookie: adminCookie });
+    assert.equal(crDetail.data.jobs.length, 1);
+
+    // Project push-task creates checklist task
+    const projs = await req(baseUrl, '/api/projects', { cookie: adminCookie });
+    const pushRes = await req(baseUrl, `/api/projects/${projs.data.projects[0].id}/push-task`, { method: 'POST', cookie: adminCookie, body: {} });
+    assert.equal(pushRes.status, 201);
+
+    // Content item linked to product
+    const contentRes = await req(baseUrl, '/api/content-items', {
+      method: 'POST',
+      cookie: adminCookie,
+      body: { channel: 'instagram', title: 'Lookbook Feliz', caption: 'Caption mẫu' },
+    });
+    assert.equal(contentRes.status, 201);
+
+    // Viewer role cannot mutate business data
+    await req(baseUrl, '/api/users', {
+      method: 'POST',
+      cookie: adminCookie,
+      body: { email: 'viewer@quannguyens.com', name: 'Viewer', role: 'viewer', password: 'ViewerPassword123' },
+    });
+    const vLogin = await req(baseUrl, '/api/auth/login', {
+      method: 'POST',
+      body: { email: 'viewer@quannguyens.com', password: 'ViewerPassword123' },
+    });
+    const viewerCookie = vLogin.setCookie.split(';')[0];
+
+    assert.equal((await req(baseUrl, '/api/vouchers', { cookie: viewerCookie })).status, 200);
+    assert.equal((await req(baseUrl, '/api/tasks', { method: 'POST', cookie: viewerCookie, body: { title: 'Blocked' } })).status, 403);
+    assert.equal((await req(baseUrl, '/api/content-items', { method: 'POST', cookie: viewerCookie, body: { title: 'Blocked' } })).status, 403);
+    assert.equal((await req(baseUrl, '/api/audit-logs', { cookie: viewerCookie })).status, 403);
+    assert.equal((await req(baseUrl, '/api/audit-logs', { cookie: adminCookie })).status, 200);
+  } finally {
+    server.close();
+  }
+});
