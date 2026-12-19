@@ -1,8 +1,21 @@
 import { spawn } from 'node:child_process';
+import net from 'node:net';
 import path from 'node:path';
 
 const viteBin = path.join(process.cwd(), 'node_modules', 'vite', 'bin', 'vite.js');
 const DEV_URL = 'http://localhost:5173';
+const API_PORT = Number(process.env.PORT || 3001);
+
+function isPortListening(port) {
+  return new Promise((resolve) => {
+    const socket = net.createConnection({ port, host: '127.0.0.1' });
+    socket.once('connect', () => {
+      socket.destroy();
+      resolve(true);
+    });
+    socket.once('error', () => resolve(false));
+  });
+}
 
 function openChrome(url) {
   if (process.env.NO_OPEN === '1') return;
@@ -44,10 +57,17 @@ async function waitForViteAndOpen(url) {
   }
 }
 
-const server = spawn(process.execPath, ['--watch', 'server/index.js'], {
-  stdio: 'inherit',
-  env: process.env,
-});
+const backendAlreadyRunning = await isPortListening(API_PORT);
+let server = null;
+
+if (backendAlreadyRunning) {
+  console.log(`[QNS Dev] Backend đã chạy sẵn trên cổng ${API_PORT} (ví dụ PM2). Dùng lại backend hiện có cho Vite proxy.`);
+} else {
+  server = spawn(process.execPath, ['--watch', 'server/index.js'], {
+    stdio: 'inherit',
+    env: process.env,
+  });
+}
 
 const client = spawn(process.execPath, [viteBin], {
   stdio: 'inherit',
@@ -57,7 +77,7 @@ const client = spawn(process.execPath, [viteBin], {
 waitForViteAndOpen(DEV_URL);
 
 function shutdown() {
-  server.kill();
+  if (server) server.kill();
   client.kill();
   process.exit(0);
 }
