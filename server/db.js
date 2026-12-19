@@ -192,7 +192,19 @@ export function createDatabase(dbPath) {
 
   seedInitialData(db);
   runMigrations(db, resolvedPath);
+  ensureDefaultApiKey(db);
   return db;
+}
+
+function ensureDefaultApiKey(db) {
+  const activeCount = db.prepare('SELECT COUNT(*) AS cnt FROM api_keys WHERE is_active = 1').get().cnt;
+  if (activeCount === 0 && process.env.QNS_WEBHOOK_API_KEY) {
+    const rawKey = process.env.QNS_WEBHOOK_API_KEY.trim();
+    db.prepare(
+      `INSERT OR IGNORE INTO api_keys (name, system_name, key_prefix, key_hash, is_active)
+       VALUES ('Khoá đồng bộ mặc định', 'apps_script', ?, ?)`
+    ).run(rawKey.slice(0, 10), hashToken(rawKey));
+  }
 }
 
 function seedInitialData(db) {
@@ -214,12 +226,8 @@ function seedInitialData(db) {
     }
   }
 
-  // 2. Seed webhook API key if not set
-  const existingKey = db.prepare("SELECT value FROM app_settings WHERE key = 'webhook_api_key'").get();
-  if (!existingKey) {
-    const key = process.env.QNS_WEBHOOK_API_KEY || `qns_${crypto.randomBytes(18).toString('hex')}`;
-    db.prepare("INSERT INTO app_settings (key, value) VALUES ('webhook_api_key', ?)").run(key);
-  }
+  // 2. Legacy webhook_api_key setting is migrated into hashed api_keys during runMigrations()
+  // (no plaintext key stored in app_settings).
 
   // 3. Seed the two Google Sheet sources from user request
   const mainSheetId = process.env.SHEET_ID_MAIN || '1TnpncVKRa66Rjb_IFq_-W5yAWS-Lyvb8sQYBjHQCJec';

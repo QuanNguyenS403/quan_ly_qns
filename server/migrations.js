@@ -1,5 +1,6 @@
 import fs from 'node:fs';
 import path from 'node:path';
+import crypto from 'node:crypto';
 
 export function normalizePhoneVN(raw) {
   if (raw === null || raw === undefined) return '';
@@ -617,6 +618,18 @@ export function backfillFromExistingData(db) {
   db.prepare("INSERT OR IGNORE INTO app_settings (key, value) VALUES ('low_stock_threshold', '5')").run();
   db.prepare("INSERT OR IGNORE INTO app_settings (key, value) VALUES ('standard_size_stock', '50')").run();
   db.prepare("INSERT OR IGNORE INTO app_settings (key, value) VALUES ('auto_sync_interval_minutes', '15')").run();
+
+  // Migrate legacy plaintext webhook_api_key -> hashed api_keys and remove plaintext
+  const legacyKey = db.prepare("SELECT value FROM app_settings WHERE key = 'webhook_api_key'").get();
+  if (legacyKey?.value) {
+    const raw = String(legacyKey.value).trim();
+    const hash = crypto.createHash('sha256').update(raw).digest('hex');
+    db.prepare(
+      `INSERT OR IGNORE INTO api_keys (name, system_name, key_prefix, key_hash, is_active)
+       VALUES ('Khoá đồng bộ mặc định', 'apps_script', ?, ?)`
+    ).run(raw.slice(0, 10), hash);
+    db.prepare("DELETE FROM app_settings WHERE key = 'webhook_api_key'").run();
+  }
 
   // B. Sync sources from sheet_sources + website sitemap
   const sheetSources = db.prepare('SELECT * FROM sheet_sources').all();

@@ -43,6 +43,17 @@ export default function AppShell({ user, onLogout }) {
     setRefreshTick((t) => t + 1);
   }, []);
 
+  // Auto-refresh via Server-Sent Events when sync or webhook updates data
+  useEffect(() => {
+    const es = new EventSource('/api/sync/events', { withCredentials: true });
+    es.addEventListener('data_updated', () => {
+      triggerRefresh();
+      setToast('Có dữ liệu mới được cập nhật tự động.');
+      setTimeout(() => setToast(''), 3500);
+    });
+    return () => es.close();
+  }, [triggerRefresh]);
+
   async function handleSyncNow() {
     if (user?.role !== 'admin') return;
     setSyncing(true);

@@ -146,9 +146,20 @@ test('Workbook ingestion parses Pyjama products, Orders, Order Items, Customers,
 });
 
 test('Webhook API enforces x-api-key and processes order, product, and note pushes', async () => {
-  const { db, server, baseUrl } = await startTestServer();
+  const { server, baseUrl } = await startTestServer();
   try {
-    const webhookKey = db.prepare("SELECT value FROM app_settings WHERE key = 'webhook_api_key'").get().value;
+    const login = await req(baseUrl, '/api/auth/login', {
+      method: 'POST',
+      body: { email: 'admin@quannguyens.com', password: process.env.ADMIN_PASSWORD || 'QnsAdmin@2026' },
+    });
+    const adminCookie = login.setCookie.split(';')[0];
+    const keyRes = await req(baseUrl, '/api/api-keys', {
+      method: 'POST',
+      cookie: adminCookie,
+      body: { name: 'Test Apps Script Key', system_name: 'apps_script' },
+    });
+    assert.equal(keyRes.status, 201);
+    const webhookKey = keyRes.data.rawKey;
 
     // Unauthorized without key
     const unauth = await req(baseUrl, '/api/sync/webhook', {
@@ -313,7 +324,12 @@ test('Regression: Vietnamese prices, Excel serial dates, cancelled order items e
     assert.equal(missingCust.status, 404);
 
     // Regenerate webhook key invalidates old key
-    const oldKey = db.prepare("SELECT value FROM app_settings WHERE key = 'webhook_api_key'").get().value;
+    const createKey = await req(baseUrl, '/api/api-keys', {
+      method: 'POST',
+      cookie,
+      body: { name: 'Initial Apps Script Key', system_name: 'apps_script' },
+    });
+    const oldKey = createKey.data.rawKey;
     const regen = await req(baseUrl, '/api/sync/regenerate-key', { method: 'POST', cookie });
     assert.equal(regen.status, 200);
     assert.notEqual(regen.data.webhookKey, oldKey);
@@ -447,7 +463,7 @@ test('Sheet 1 multi-section ingestion (telegram_bot_2, Kế Toán, KOL, KOC, Hom
 
     const notesRes = await req(baseUrl, '/api/notes', { cookie });
     const sheet1Notes = notesRes.data.notes.filter((n) => n.source === 'sheet1_sync');
-    assert.equal(sheet1Notes.length, 5);
+    assert.equal(sheet1Notes.length, 0); // R5: no duplicate sheet1_sync notes
   } finally {
     server.close();
   }
@@ -631,5 +647,161 @@ test('Stage 2: Migration creates backup, backfills normalized tables from legacy
     db2.close();
   } finally {
     fs.rmSync(tmpDir, { recursive: true, force: true });
+  }
+});
+
+test('Stage 3: Coverage report, Kế Toán column index fix, Sheet-wins conflict logging, webhook 11 types & idempotency, PAID revenue', async () => {
+  const { db, server, baseUrl } = await startTestServer();
+  try {
+    // 1. Ingest Kế Toán with duplicate Số Lượng / Đơn Giá columns & an unknown tab
+    const res1 = ingestTabsAoa(db, 's1', [
+      {
+        sheetName: 'Kế Toán',
+        aoa: [
+          ['Nguyên Vật Liệu', 'Xưởng', 'Đơn vị', 'Số Lượng', 'Đơn Giá', 'Thành Tiền', 'Đã Sử Dụng', 'Tồn Kho', 'Ghi Chú', 'TẤT TOÁN', 'Sản Phẩm (Pyjama)', 'Số Lượng', 'Đơn Giá', 'Tổng'],
+          ['Vải nhuyễn', 'Quân', 'Mét', 360, '12.500 đ', '4.500.000 đ', '270m', null, null, '35.623.644 đ', 'Galaxia (S)', 60, '93.070 đ', '5.584.209 đ'],
+        ],
+      },
+      {
+        sheetName: 'Tab Lạ Mới',
+        aoa: [['Cột Mới'], ['Giá trị 1']],
+      },
+      {
+        sheetName: 'Đơn Hàng',
+        aoa: [
+          ['Mã Đơn', 'Ngày Đặt', 'Tên Khách', 'Số Điện Thoại', 'Tổng Cộng', 'Trạng Thái ĐH', 'Trạng Thái TT'],
+          ['QNS-S3-1', '2026-12-10', 'Khách PAID', '0909111222', 698000, 'CONFIRMED', 'PAID'],
+          ['QNS-S3-2', '2026-12-10', 'Khách COD', '0909333444', 498000, 'CONFIRMED', 'UNPAID'],
+        ],
+      },
+    ]);
+    assert.equal(res1.status, 'success');
+    assert.ok(res1.coverage.unmappedTabs.includes('Tab Lạ Mới'));
+
+    // Verify Kế Toán NVL kept 360 & 12500 while product_costs got 60 & 93070
+    const ci = db.prepare("SELECT quantity, unit_price FROM cost_items WHERE name = 'Vải nhuyễn'").get();
+    assert.equal(ci.quantity, 360);
+    assert.equal(ci.unit_price, 12500);
+    const pc = db.prepare("SELECT batch_qty, unit_cost FROM product_costs WHERE variant_label = 'Galaxia (S)'").get();
+    assert.equal(pc.batch_qty, 60);
+    assert.equal(pc.unit_cost, 93070);
+
+    // 2. Missing required column triggers 'partial'
+    const partialRes = ingestTabsAoa(db, 's2', [
+      {
+        sheetName: 'Đơn Hàng',
+        aoa: [['Tên Khách'], ['Thiếu Mã Đơn']],
+      },
+    ]);
+    assert.equal(partialRes.status, 'partial');
+    assert.equal(partialRes.coverage.missingRequiredColumns.length, 1);
+
+    // 3. Login as admin and check PAID vs expected revenue
+    const login = await req(baseUrl, '/api/auth/login', {
+      method: 'POST',
+      body: { email: 'admin@quannguyens.com', password: process.env.ADMIN_PASSWORD || 'QnsAdmin@2026' },
+    });
+    const adminCookie = login.setCookie.split(';')[0];
+
+    const sum = await req(baseUrl, '/api/dashboard/summary', { cookie: adminCookie });
+    assert.equal(sum.data.kpis.paidRevenue, 698000);
+    assert.equal(sum.data.kpis.expectedRevenue, 498000);
+    assert.equal(sum.data.kpis.totalRevenue, 698000);
+
+    // 4. Sheet-wins conflict rule: edit order on dashboard, then re-sync Sheet -> Sheet wins & conflict logged
+    await req(baseUrl, '/api/orders/QNS-S3-2', {
+      method: 'PATCH',
+      cookie: adminCookie,
+      body: { order_status: 'SHIPPED', notes: 'Sửa thử' },
+    });
+    const resSync2 = ingestTabsAoa(db, 's1', [
+      {
+        sheetName: 'Đơn Hàng',
+        aoa: [
+          ['Mã Đơn', 'Ngày Đặt', 'Tên Khách', 'Số Điện Thoại', 'Tổng Cộng', 'Trạng Thái ĐH', 'Trạng Thái TT'],
+          ['QNS-S3-2', '2026-12-10', 'Khách COD', '0909333444', 498000, 'CONFIRMED', 'UNPAID'],
+        ],
+      },
+    ]);
+    assert.equal(resSync2.conflictCount, 1);
+    const afterSyncOrder = db.prepare("SELECT order_status FROM orders WHERE order_code = 'QNS-S3-2'").get();
+    assert.equal(afterSyncOrder.order_status, 'CONFIRMED');
+
+    // 5. Hashed API keys + Idempotency-Key + extended webhook types
+    const keyCreate = await req(baseUrl, '/api/api-keys', {
+      method: 'POST',
+      cookie: adminCookie,
+      body: { name: 'Website Push', system_name: 'website' },
+    });
+    assert.equal(keyCreate.status, 201);
+    const rawKey = keyCreate.data.rawKey;
+
+    // Raw key must NOT be stored plaintext in api_keys or app_settings
+    const storedKeyRow = db.prepare('SELECT key_hash FROM api_keys WHERE id = ?').get(keyCreate.data.key.id);
+    assert.notEqual(storedKeyRow.key_hash, rawKey);
+    assert.equal(db.prepare("SELECT * FROM app_settings WHERE key = 'webhook_api_key'").get(), undefined);
+
+    const idemPayload = {
+      type: 'task',
+      data: { title: 'Việc từ webhook', status: 'todo', priority: 'high' },
+    };
+    const wh1 = await req(baseUrl, '/api/sync/webhook', {
+      method: 'POST',
+      headers: { 'x-api-key': rawKey, 'Idempotency-Key': 'req-123' },
+      body: idemPayload,
+    });
+    assert.equal(wh1.status, 200);
+    assert.equal(wh1.data.idempotentReplay, undefined);
+
+    const wh2 = await req(baseUrl, '/api/sync/webhook', {
+      method: 'POST',
+      headers: { 'x-api-key': rawKey, 'Idempotency-Key': 'req-123' },
+      body: idemPayload,
+    });
+    assert.equal(wh2.status, 200);
+    assert.equal(wh2.data.idempotentReplay, true);
+    assert.equal(db.prepare("SELECT COUNT(*) AS c FROM tasks WHERE title = 'Việc từ webhook'").get().c, 1);
+
+    for (const [type, data] of [
+      ['order_items', { order_code: 'QNS-S3-1', product_name: 'FELIZ SET', color: 'Đỏ', size: 'S', quantity: 1, unit_price: 698000, line_total: 698000 }],
+      ['customer', { name: 'Khách Webhook', phone: '0912345678', tags: 'VIP' }],
+      ['creator', { name: 'KOC Test', tiktok_id: '@koctest', creator_type: 'KOC' }],
+      ['cost_item', { name: 'Vải test', total_amount: 100000 }],
+      ['cskh_script', { external_key: 'scr_wh_1', script_template: 'Chào chị ạ' }],
+      ['cskh_insight', { external_key: 'ins_wh_1', pain_point: 'Sợ nóng' }],
+      ['content_item', { channel: 'tiktok', title: 'Video mùa đông', caption: 'Caption mẫu' }],
+    ]) {
+      const r = await req(baseUrl, '/api/sync/webhook', {
+        method: 'POST',
+        headers: { 'x-api-key': rawKey },
+        body: { type, data },
+      });
+      assert.equal(r.status, 200, `Expected 200 for webhook type=${type}`);
+    }
+
+    // Revoking key blocks subsequent calls
+    await req(baseUrl, `/api/api-keys/${keyCreate.data.key.id}/revoke`, { method: 'POST', cookie: adminCookie });
+    const afterRevoke = await req(baseUrl, '/api/sync/webhook', {
+      method: 'POST',
+      headers: { 'x-api-key': rawKey },
+      body: { type: 'note', data: { title: 'Blocked' } },
+    });
+    assert.equal(afterRevoke.status, 401);
+
+    // 6. Staff cannot access /api/sync/status or /api/sheets/tabs
+    await req(baseUrl, '/api/users', {
+      method: 'POST',
+      cookie: adminCookie,
+      body: { email: 'staff-s3@quannguyens.com', name: 'Staff S3', role: 'staff', password: 'StaffPassword123' },
+    });
+    const staffLogin = await req(baseUrl, '/api/auth/login', {
+      method: 'POST',
+      body: { email: 'staff-s3@quannguyens.com', password: 'StaffPassword123' },
+    });
+    const staffCookie = staffLogin.setCookie.split(';')[0];
+    assert.equal((await req(baseUrl, '/api/sync/status', { cookie: staffCookie })).status, 403);
+    assert.equal((await req(baseUrl, '/api/sheets/tabs', { cookie: staffCookie })).status, 403);
+  } finally {
+    server.close();
   }
 });

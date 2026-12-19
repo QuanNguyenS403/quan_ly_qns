@@ -12,6 +12,7 @@ import {
   processWebhookPush,
   rebuildCustomersFromOrders,
   extractMasterSheetData,
+  syncEvents,
 } from './sync.js';
 
 const SESSION_COOKIE = 'qns_session';
@@ -171,16 +172,65 @@ export function createApp(db) {
   });
 
   // --- WEBHOOK PUSH API (External / Google Apps Script / Website) ---
+  const webhookRateMap = new Map();
+
+  function verifyApiKeyTimingSafe(rawKey) {
+    if (!rawKey || typeof rawKey !== 'string') return null;
+    const candidateBuf = Buffer.from(hashToken(rawKey), 'utf8');
+    const activeKeys = db.prepare('SELECT id, key_hash, system_name FROM api_keys WHERE is_active = 1').all();
+    let matched = null;
+    for (const k of activeKeys) {
+      const storedBuf = Buffer.from(k.key_hash, 'utf8');
+      if (candidateBuf.length === storedBuf.length && crypto.timingSafeEqual(candidateBuf, storedBuf)) {
+        matched = k;
+      }
+    }
+    return matched;
+  }
+
   app.post('/api/sync/webhook', (req, res) => {
     const headerKey =
       req.headers['x-api-key'] ||
       (req.headers.authorization && req.headers.authorization.startsWith('Bearer ')
         ? req.headers.authorization.slice(7).trim()
         : '');
-    const storedKey = db.prepare("SELECT value FROM app_settings WHERE key = 'webhook_api_key'").get()?.value;
-    if (!storedKey || headerKey !== storedKey) {
-      return res.status(401).json({ error: 'Invalid webhook API key' });
+    const matchedKey = verifyApiKeyTimingSafe(headerKey);
+    if (!matchedKey) {
+      return res.status(401).json({ error: 'Khoá API không hợp lệ hoặc đã bị thu hồi.' });
     }
+
+    // Rate limit 120 requests/minute per key
+    const now = Date.now();
+    const rateKey = `wh:${matchedKey.id}`;
+    const bucket = (webhookRateMap.get(rateKey) || []).filter((ts) => now - ts < 60000);
+    if (bucket.length >= 120) {
+      return res.status(429).json({ error: 'Quá giới hạn tần suất gọi webhook (120 lần/phút).' });
+    }
+    bucket.push(now);
+    webhookRateMap.set(rateKey, bucket);
+
+    db.prepare("UPDATE api_keys SET last_used_at = datetime('now') WHERE id = ?").run(matchedKey.id);
+
+    // Optional Idempotency-Key support
+    const idempotencyKey = req.headers['idempotency-key'] ? String(req.headers['idempotency-key']).trim() : '';
+    if (idempotencyKey) {
+      const keyHash = hashToken(`${matchedKey.id}:${idempotencyKey}`);
+      const existing = db.prepare('SELECT response_json FROM idempotency_keys WHERE key_hash = ?').get(keyHash);
+      if (existing) {
+        return res.json({ ...JSON.parse(existing.response_json), idempotentReplay: true });
+      }
+      try {
+        const result = processWebhookPush(db, req.body);
+        db.prepare('INSERT OR IGNORE INTO idempotency_keys (key_hash, response_json) VALUES (?, ?)').run(
+          keyHash,
+          JSON.stringify(result)
+        );
+        return res.json(result);
+      } catch (err) {
+        return res.status(400).json({ error: err.message });
+      }
+    }
+
     try {
       const result = processWebhookPush(db, req.body);
       res.json(result);
@@ -191,18 +241,44 @@ export function createApp(db) {
 
   // --- DASHBOARD SUMMARY ---
   app.get('/api/dashboard/summary', requireAuth, (req, res) => {
-    const orders = db.prepare('SELECT * FROM orders ORDER BY order_date DESC, order_time DESC').all();
+    const period = (req.query.period || 'all').toString();
+    let from = (req.query.from || '').toString().trim();
+    const to = (req.query.to || '').toString().trim();
+
+    if (!from && period !== 'all') {
+      const now = new Date();
+      if (period === 'today') {
+        from = now.toISOString().slice(0, 10);
+      } else if (period === '7d') {
+        now.setDate(now.getDate() - 6);
+        from = now.toISOString().slice(0, 10);
+      } else if (period === '30d') {
+        now.setDate(now.getDate() - 29);
+        from = now.toISOString().slice(0, 10);
+      }
+    }
+
+    let orders = db.prepare('SELECT * FROM orders ORDER BY order_date DESC, order_time DESC').all();
+    if (from) orders = orders.filter((o) => (o.order_date || '') >= from);
+    if (to) orders = orders.filter((o) => (o.order_date || '') <= to);
+
     const products = db.prepare('SELECT * FROM products').all();
     const customersCount = db.prepare('SELECT COUNT(*) AS cnt FROM customers').get().cnt;
-    const notesPending = db.prepare("SELECT COUNT(*) AS cnt FROM notes_items WHERE status IN ('todo', 'in_progress')").get().cnt;
-    const notesTotal = db.prepare('SELECT COUNT(*) AS cnt FROM notes_items').get().cnt;
-    const sources = db.prepare('SELECT * FROM sheet_sources ORDER BY id ASC').all();
-    const recentLogs = db.prepare('SELECT * FROM sync_logs ORDER BY id DESC LIMIT 8').all();
+    const tasksPending = db.prepare("SELECT COUNT(*) AS cnt FROM tasks WHERE status IN ('todo', 'in_progress')").get().cnt;
+    const overdueTasksCount = db
+      .prepare("SELECT COUNT(*) AS cnt FROM tasks WHERE status != 'done' AND due_date IS NOT NULL AND due_date < date('now')")
+      .get().cnt;
+    const notesTotal = db.prepare('SELECT COUNT(*) AS cnt FROM notes').get().cnt;
+    const sources = db.prepare('SELECT name, last_synced_at, last_status, last_message, row_count FROM sheet_sources ORDER BY id ASC').all();
+    const threshold = Number(db.prepare("SELECT value FROM app_settings WHERE key = 'low_stock_threshold'").get()?.value || 5);
+    const lowStockVariantsCount = db.prepare('SELECT COUNT(*) AS cnt FROM product_variants WHERE stock < ?').get(threshold).cnt;
 
-    let totalRevenue = 0;
+    let paidRevenue = 0;
+    let expectedRevenue = 0;
     let confirmedRevenue = 0;
     let cancelledCount = 0;
     let pendingPaymentCount = 0;
+    let missingTrackingCount = 0;
     const statusMap = {};
     const dateMap = {};
     const provinceMap = {};
@@ -215,9 +291,16 @@ export function createApp(db) {
       if (st === 'CANCELLED') {
         cancelledCount += 1;
       } else {
-        totalRevenue += amt;
+        if (o.payment_status === 'PAID') {
+          paidRevenue += amt;
+        } else {
+          expectedRevenue += amt;
+        }
         if (st === 'CONFIRMED' || st === 'COMPLETED' || st === 'DELIVERED') {
           confirmedRevenue += amt;
+        }
+        if (!(o.tracking_code || '').trim()) {
+          missingTrackingCount += 1;
         }
       }
 
@@ -226,8 +309,11 @@ export function createApp(db) {
       }
 
       const d = o.order_date || 'N/A';
-      if (!dateMap[d]) dateMap[d] = { date: d, revenue: 0, orders: 0 };
-      if (st !== 'CANCELLED') dateMap[d].revenue += amt;
+      if (!dateMap[d]) dateMap[d] = { date: d, revenue: 0, expected: 0, orders: 0 };
+      if (st !== 'CANCELLED') {
+        if (o.payment_status === 'PAID') dateMap[d].revenue += amt;
+        else dateMap[d].expected += amt;
+      }
       dateMap[d].orders += 1;
 
       const prov = o.province || 'Khác';
@@ -236,6 +322,21 @@ export function createApp(db) {
 
     const totalStock = products.reduce((sum, p) => sum + (Number(p.total_stock) || 0), 0);
     const inventoryValue = products.reduce((sum, p) => sum + (Number(p.total_stock) || 0) * (Number(p.price) || 0), 0);
+    const activeOrdersCount = orders.length - cancelledCount;
+    const avgOrderValue = activeOrdersCount > 0 ? Math.round((paidRevenue + expectedRevenue) / activeOrdersCount) : 0;
+
+    // Gross profit from sold order_items matched with product_costs
+    const gpRow = db
+      .prepare(
+        `SELECT COALESCE(SUM(
+           CASE WHEN pm.unit_cost > 0 THEN (oi.line_total - (pm.unit_cost * oi.quantity)) ELSE 0 END
+         ), 0) AS est_gross_profit
+         FROM order_items oi
+         JOIN orders o ON o.order_code = oi.order_code
+         LEFT JOIN v_product_metrics pm ON pm.product_id = oi.product_id
+         WHERE COALESCE(o.order_status, '') != 'CANCELLED'`
+      )
+      .get();
 
     const topProducts = db
       .prepare(
@@ -249,20 +350,31 @@ export function createApp(db) {
       )
       .all();
 
+    const syncErrors = sources.filter((s) => s.last_status !== 'success');
+
     res.json({
       kpis: {
-        totalRevenue,
+        totalRevenue: paidRevenue,
+        paidRevenue,
+        expectedRevenue,
         confirmedRevenue,
+        grossProfit: gpRow?.est_gross_profit || 0,
+        avgOrderValue,
         totalOrders: orders.length,
-        activeOrders: orders.length - cancelledCount,
+        activeOrders: activeOrdersCount,
         cancelledCount,
         pendingPaymentCount,
+        missingTrackingCount,
+        lowStockVariantsCount,
+        lowStockThreshold: threshold,
+        overdueTasksCount,
+        syncErrorCount: syncErrors.length,
         totalProducts: products.length,
         totalStock,
         inventoryValue,
         customersCount,
-        notesPending,
-        notesTotal,
+        notesPending: tasksPending,
+        notesTotal: notesTotal + tasksPending,
       },
       revenueByDate: Object.values(dateMap).sort((a, b) => a.date.localeCompare(b.date)),
       orderStatusBreakdown: Object.entries(statusMap).map(([status, count]) => ({ status, count })),
@@ -273,7 +385,6 @@ export function createApp(db) {
       topProducts,
       recentOrders: orders.slice(0, 6),
       sheetSources: sources,
-      recentLogs,
     });
   });
 
@@ -597,6 +708,14 @@ export function createApp(db) {
     const existing = db.prepare('SELECT * FROM orders WHERE order_code = ?').get(req.params.orderCode);
     if (!existing) return res.status(404).json({ error: 'Không tìm thấy đơn hàng' });
     const b = req.body || {};
+    let overrides = {};
+    try { overrides = JSON.parse(existing.manual_overrides_json || '{}'); } catch { overrides = {}; }
+    for (const f of ['order_status', 'payment_status', 'tracking_code', 'carrier', 'notes']) {
+      if (b[f] !== undefined && b[f] !== existing[f]) {
+        overrides[f] = true;
+      }
+    }
+
     db.prepare(`
       UPDATE orders SET
         order_status = COALESCE(?, order_status),
@@ -604,6 +723,7 @@ export function createApp(db) {
         tracking_code = COALESCE(?, tracking_code),
         carrier = COALESCE(?, carrier),
         notes = COALESCE(?, notes),
+        manual_overrides_json = ?,
         updated_at = datetime('now')
       WHERE order_code = ?
     `).run(
@@ -612,10 +732,23 @@ export function createApp(db) {
       b.tracking_code ?? null,
       b.carrier ?? null,
       b.notes ?? null,
+      JSON.stringify(overrides),
       req.params.orderCode
     );
+    const updated = db.prepare('SELECT * FROM orders WHERE order_code = ?').get(req.params.orderCode);
+    db.prepare(
+      'INSERT INTO audit_log (user_id, user_email, action, entity_type, entity_id, old_value_json, new_value_json) VALUES (?, ?, ?, ?, ?, ?, ?)'
+    ).run(
+      req.user.id,
+      req.user.email,
+      'update',
+      'order',
+      req.params.orderCode,
+      JSON.stringify({ order_status: existing.order_status, payment_status: existing.payment_status, tracking_code: existing.tracking_code, carrier: existing.carrier, notes: existing.notes }),
+      JSON.stringify({ order_status: updated.order_status, payment_status: updated.payment_status, tracking_code: updated.tracking_code, carrier: updated.carrier, notes: updated.notes })
+    );
     rebuildCustomersFromOrders(db);
-    res.json({ order: db.prepare('SELECT * FROM orders WHERE order_code = ?').get(req.params.orderCode) });
+    res.json({ order: updated });
   });
 
   // --- CUSTOMERS ---
@@ -764,7 +897,7 @@ export function createApp(db) {
     res.json(extractMasterSheetData(db));
   });
 
-  app.get('/api/sheets/tabs', requireAuth, (req, res) => {
+  app.get('/api/sheets/tabs', requireAuth, requireAdmin, (req, res) => {
     const tabs = db
       .prepare(
         `SELECT d.*, s.name AS source_name
@@ -786,35 +919,75 @@ export function createApp(db) {
     res.json({ tabs });
   });
 
-  app.post('/api/sheets/sources', requireAuth, (req, res) => {
+  app.post('/api/sheets/sources', requireAuth, requireAdmin, (req, res) => {
     const { urlOrId, name } = req.body || {};
     if (!urlOrId) return res.status(400).json({ error: 'Thiếu URL hoặc Spreadsheet ID' });
     const match = String(urlOrId).match(/\/d\/([a-zA-Z0-9-_]+)/);
     const spreadsheetId = match ? match[1] : String(urlOrId).trim();
     const url = `https://docs.google.com/spreadsheets/d/${spreadsheetId}/edit?usp=sharing`;
+    const displayName = name || `Google Sheet (${spreadsheetId.slice(0, 8)}...)`;
     db.prepare(`
       INSERT INTO sheet_sources (spreadsheet_id, name, url, auth_mode, last_status, last_message)
       VALUES (?, ?, ?, 'public_export', 'pending', 'Mới thêm, chưa đồng bộ')
       ON CONFLICT(spreadsheet_id) DO UPDATE SET name = excluded.name
-    `).run(spreadsheetId, name || `Google Sheet (${spreadsheetId.slice(0, 8)}...)`, url);
+    `).run(spreadsheetId, displayName, url);
+    db.prepare(`
+      INSERT INTO sync_sources (source_key, source_type, name, url, auth_mode, last_status, last_message)
+      VALUES (?, 'google_sheet', ?, ?, 'public_export', 'pending', 'Mới thêm, chưa đồng bộ')
+      ON CONFLICT(source_key) DO UPDATE SET name = excluded.name
+    `).run(spreadsheetId, displayName, url);
     res.status(201).json({ sources: db.prepare('SELECT * FROM sheet_sources ORDER BY id ASC').all() });
   });
 
   app.delete('/api/sheets/sources/:spreadsheetId', requireAuth, requireAdmin, (req, res) => {
     db.prepare('DELETE FROM sheet_sources WHERE spreadsheet_id = ?').run(req.params.spreadsheetId);
+    db.prepare('DELETE FROM sync_sources WHERE source_key = ?').run(req.params.spreadsheetId);
     db.prepare('DELETE FROM dynamic_sheet_tabs WHERE spreadsheet_id = ?').run(req.params.spreadsheetId);
     res.json({ ok: true });
   });
 
-  // --- SYNC CENTER ---
-  app.get('/api/sync/status', requireAuth, (req, res) => {
-    const sources = db.prepare('SELECT * FROM sheet_sources ORDER BY id ASC').all();
-    const logs = db.prepare('SELECT * FROM sync_logs ORDER BY id DESC LIMIT 30').all();
-    const webhookKey = db.prepare("SELECT value FROM app_settings WHERE key = 'webhook_api_key'").get()?.value || '';
-    res.json({ sources, logs, webhookKey });
+  // --- SYNC CENTER (Admin only) & SSE ---
+  app.get('/api/sync/events', requireAuth, (req, res) => {
+    res.writeHead(200, {
+      'Content-Type': 'text/event-stream',
+      'Cache-Control': 'no-cache',
+      Connection: 'keep-alive',
+    });
+    res.write('event: connected\ndata: {"ok":true}\n\n');
+    const onUpdate = (payload) => {
+      res.write(`event: data_updated\ndata: ${JSON.stringify(payload)}\n\n`);
+    };
+    const keepAlive = setInterval(() => {
+      res.write(': keepalive\n\n');
+    }, 30000);
+    syncEvents.on('data_updated', onUpdate);
+    req.on('close', () => {
+      clearInterval(keepAlive);
+      syncEvents.off('data_updated', onUpdate);
+    });
   });
 
-  app.post('/api/sync/sheets', requireAuth, async (req, res) => {
+  app.get('/api/sync/status', requireAuth, requireAdmin, (req, res) => {
+    const sources = db.prepare('SELECT * FROM sheet_sources ORDER BY id ASC').all();
+    const syncSources = db.prepare('SELECT * FROM sync_sources ORDER BY id ASC').all();
+    const logs = db.prepare('SELECT * FROM sync_logs ORDER BY id DESC LIMIT 30').all();
+    const runs = db.prepare('SELECT * FROM sync_runs ORDER BY id DESC LIMIT 20').all().map((r) => ({
+      ...r,
+      coverage: JSON.parse(r.coverage_json || '{}'),
+    }));
+    const mappings = db.prepare('SELECT * FROM sync_mappings ORDER BY tab_name ASC').all().map((m) => ({
+      ...m,
+      required_columns: JSON.parse(m.required_columns_json || '[]'),
+      mapped_columns: JSON.parse(m.mapped_columns_json || '[]'),
+      unmapped_columns: JSON.parse(m.unmapped_columns_json || '[]'),
+    }));
+    const apiKeys = db
+      .prepare('SELECT id, name, system_name, key_prefix, is_active, last_used_at, created_at, revoked_at FROM api_keys ORDER BY id DESC')
+      .all();
+    res.json({ sources, syncSources, logs, runs, mappings, apiKeys });
+  });
+
+  app.post('/api/sync/sheets', requireAuth, requireAdmin, async (req, res) => {
     const { spreadsheetId } = req.body || {};
     const sources = spreadsheetId
       ? db.prepare('SELECT * FROM sheet_sources WHERE spreadsheet_id = ?').all(spreadsheetId)
@@ -822,43 +995,97 @@ export function createApp(db) {
 
     const results = [];
     for (const src of sources) {
-      const r = await syncGoogleSheetSource(db, src);
+      const r = await syncGoogleSheetSource(db, src, 'manual');
       results.push(r);
     }
     res.json({ results });
   });
 
-  app.post('/api/sync/website', requireAuth, async (req, res) => {
-    const result = await syncWebsiteSitemap(db);
+  app.post('/api/sync/website', requireAuth, requireAdmin, async (req, res) => {
+    const result = await syncWebsiteSitemap(db, 'manual');
     res.json(result);
   });
 
-  app.post('/api/sync/upload-xlsx', requireAuth, (req, res) => {
+  app.post('/api/sync/upload-xlsx', requireAuth, requireAdmin, (req, res) => {
     const { spreadsheetId, fileName, base64 } = req.body || {};
     if (!base64) return res.status(400).json({ error: 'Thiếu dữ liệu file .xlsx' });
+    if (fileName && !/\.(xlsx|xls)$/i.test(String(fileName))) {
+      return res.status(400).json({ error: 'Chỉ chấp nhận tệp định dạng .xlsx hoặc .xls' });
+    }
     const targetId = spreadsheetId || process.env.SHEET_ID_MAIN || '1TnpncVKRa66Rjb_IFq_-W5yAWS-Lyvb8sQYBjHQCJec';
     try {
       const buf = Buffer.from(base64, 'base64');
-      const { totalRowsAffected, tabSummaries } = ingestWorkbookBuffer(db, targetId, buf);
-      const summaryText = `Upload thủ công (${fileName || 'file.xlsx'}): ${tabSummaries.map((t) => `${t.sheetName} (${t.rows})`).join(', ')}`;
+      if (buf.length > 15 * 1024 * 1024) {
+        return res.status(400).json({ error: 'Dung lượng tệp vượt quá 15MB' });
+      }
+      const ingestRes = ingestWorkbookBuffer(db, targetId, buf, 'manual_upload');
+      const summaryText = `Upload thủ công (${fileName || 'file.xlsx'}): ${ingestRes.tabSummaries.map((t) => `${t.sheetName} (${t.rows})`).join(', ')}`;
       db.prepare(`
         UPDATE sheet_sources
-        SET last_synced_at = datetime('now'), last_status = 'success', last_message = ?, row_count = ?
+        SET last_synced_at = datetime('now'), last_status = ?, last_message = ?, row_count = ?
         WHERE spreadsheet_id = ?
-      `).run(summaryText, totalRowsAffected, targetId);
+      `).run(ingestRes.status, summaryText, ingestRes.totalRowsAffected, targetId);
+      db.prepare(`
+        UPDATE sync_sources
+        SET last_synced_at = datetime('now'), last_status = ?, last_message = ?, row_count = ?, updated_at = datetime('now')
+        WHERE source_key = ?
+      `).run(ingestRes.status, summaryText, ingestRes.totalRowsAffected, targetId);
       db.prepare(`
         INSERT INTO sync_logs (source_type, target, status, details, records_affected)
-        VALUES ('google_sheets', ?, 'success', ?, ?)
-      `).run(targetId, summaryText, totalRowsAffected);
-      res.json({ ok: true, totalRowsAffected, tabSummaries });
+        VALUES ('google_sheets', ?, ?, ?, ?)
+      `).run(targetId, ingestRes.status, summaryText, ingestRes.totalRowsAffected);
+      res.json({ ok: true, ...ingestRes });
     } catch (err) {
       res.status(400).json({ error: `Không thể đọc file Excel: ${err.message}` });
     }
   });
 
+  // --- API KEYS (Admin only, hashed) ---
+  app.get('/api/api-keys', requireAuth, requireAdmin, (req, res) => {
+    const keys = db
+      .prepare('SELECT id, name, system_name, key_prefix, is_active, last_used_at, created_at, revoked_at FROM api_keys ORDER BY id DESC')
+      .all();
+    res.json({ keys });
+  });
+
+  app.post('/api/api-keys', requireAuth, requireAdmin, (req, res) => {
+    const { name, system_name } = req.body || {};
+    const rawKey = `qns_${crypto.randomBytes(18).toString('hex')}`;
+    const info = db
+      .prepare('INSERT INTO api_keys (name, system_name, key_prefix, key_hash, created_by) VALUES (?, ?, ?, ?, ?)')
+      .run(
+        String(name || 'Khoá API mới').trim(),
+        String(system_name || 'external').trim(),
+        rawKey.slice(0, 10),
+        hashToken(rawKey),
+        req.user.id
+      );
+    db.prepare(
+      'INSERT INTO audit_log (user_id, user_email, action, entity_type, entity_id, new_value_json) VALUES (?, ?, ?, ?, ?, ?)'
+    ).run(req.user.id, req.user.email, 'create', 'api_key', String(info.lastInsertRowid), JSON.stringify({ name: name || 'Khoá API mới', system_name: system_name || 'external' }));
+    res.status(201).json({
+      key: db
+        .prepare('SELECT id, name, system_name, key_prefix, is_active, created_at FROM api_keys WHERE id = ?')
+        .get(info.lastInsertRowid),
+      rawKey,
+    });
+  });
+
+  app.post('/api/api-keys/:id/revoke', requireAuth, requireAdmin, (req, res) => {
+    const id = Number(req.params.id);
+    db.prepare("UPDATE api_keys SET is_active = 0, revoked_at = datetime('now') WHERE id = ?").run(id);
+    db.prepare(
+      'INSERT INTO audit_log (user_id, user_email, action, entity_type, entity_id) VALUES (?, ?, ?, ?, ?)'
+    ).run(req.user.id, req.user.email, 'revoke', 'api_key', String(id));
+    res.json({ ok: true });
+  });
+
   app.post('/api/sync/regenerate-key', requireAuth, requireAdmin, (req, res) => {
     const newKey = `qns_${crypto.randomBytes(18).toString('hex')}`;
-    db.prepare("INSERT OR REPLACE INTO app_settings (key, value, updated_at) VALUES ('webhook_api_key', ?, datetime('now'))").run(newKey);
+    db.prepare("UPDATE api_keys SET is_active = 0, revoked_at = datetime('now') WHERE system_name = 'apps_script' AND is_active = 1").run();
+    db.prepare(
+      'INSERT INTO api_keys (name, system_name, key_prefix, key_hash, created_by) VALUES (?, ?, ?, ?, ?)'
+    ).run('Khoá đồng bộ chính', 'apps_script', newKey.slice(0, 10), hashToken(newKey), req.user.id);
     res.json({ webhookKey: newKey });
   });
 
