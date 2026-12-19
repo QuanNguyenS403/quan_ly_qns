@@ -19,6 +19,7 @@ import ContentChannelsPage from './pages/ContentChannelsPage';
 import WebsiteProjectsPage from './pages/WebsiteProjectsPage';
 import ChecklistNotesPage from './pages/ChecklistNotesPage';
 import SystemPage from './pages/SystemPage';
+import ProfilePage from './pages/ProfilePage';
 
 export default function App() {
   const [user, setUser] = useState(undefined); // undefined = checking, null = logged out
@@ -100,6 +101,7 @@ export default function App() {
 
         {/* Chăm sóc khách hàng */}
         <Route path="/kich-ban-chot-don" element={<CskhScriptsPage />} />
+        <Route path="/kich-ban-chot-don/:scriptId" element={<CskhScriptsPage />} />
         <Route path="/insight-khach-hang" element={<CskhInsightsPage />} />
 
         {/* Thương hiệu và website */}
@@ -110,10 +112,12 @@ export default function App() {
         {/* Công việc */}
         <Route path="/checklist-ghi-chu" element={<ChecklistNotesPage />} />
 
-        {/* Hệ thống (chỉ admin) */}
+        {/* Hệ thống (chỉ admin) & Hồ sơ cá nhân */}
+        <Route path="/tai-khoan" element={<ProfilePage />} />
         <Route path="/he-thong/nguon-dong-bo" element={<SystemPage mode="sync" />} />
         <Route path="/he-thong/api-khoa" element={<SystemPage mode="api" />} />
         <Route path="/he-thong/nguoi-dung-bao-mat" element={<SystemPage mode="users" />} />
+        <Route path="/he-thong/tai-khoan-bao-mat" element={<Navigate to="/he-thong/nguoi-dung-bao-mat" replace />} />
 
         <Route path="*" element={<Navigate to="/tong-quan" replace />} />
       </Route>

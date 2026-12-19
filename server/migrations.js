@@ -608,6 +608,152 @@ export function runMigrations(db, dbPath) {
       throw err;
     }
   }
+
+  if (!applied.has(2)) {
+    db.exec('BEGIN IMMEDIATE;');
+    try {
+      ensureColumn(db, 'users', 'job_role', "TEXT NOT NULL DEFAULT ''");
+      ensureColumn(db, 'orders', 'version', 'INTEGER NOT NULL DEFAULT 1');
+      ensureColumn(db, 'orders', 'transfer_proof_status', "TEXT NOT NULL DEFAULT 'none'");
+      ensureColumn(db, 'orders', 'refunded_amount', 'INTEGER NOT NULL DEFAULT 0');
+      ensureColumn(db, 'orders', 'refunded_at', 'TEXT');
+      ensureColumn(db, 'products', 'version', 'INTEGER NOT NULL DEFAULT 1');
+      ensureColumn(db, 'products', 'stock_verified', 'INTEGER NOT NULL DEFAULT 1');
+      ensureColumn(db, 'products', 'cost_price', 'INTEGER NOT NULL DEFAULT 0');
+      ensureColumn(db, 'product_variants', 'version', 'INTEGER NOT NULL DEFAULT 1');
+      ensureColumn(db, 'product_variants', 'reserved_stock', 'INTEGER NOT NULL DEFAULT 0');
+      ensureColumn(db, 'product_variants', 'stock_verified', 'INTEGER NOT NULL DEFAULT 1');
+      ensureColumn(db, 'tasks', 'version', 'INTEGER NOT NULL DEFAULT 1');
+      ensureColumn(db, 'tasks', 'assignee_name', "TEXT NOT NULL DEFAULT ''");
+      ensureColumn(db, 'tasks', 'request_id', 'TEXT');
+      ensureColumn(db, 'notes_items', 'linked_task_id', 'INTEGER');
+      ensureColumn(db, 'notes_items', 'entity_type', "TEXT NOT NULL DEFAULT ''");
+      ensureColumn(db, 'notes_items', 'entity_id', "TEXT NOT NULL DEFAULT ''");
+      ensureColumn(db, 'notes', 'linked_task_id', 'INTEGER');
+      ensureColumn(db, 'notes', 'entity_type', "TEXT NOT NULL DEFAULT ''");
+      ensureColumn(db, 'notes', 'entity_id', "TEXT NOT NULL DEFAULT ''");
+      ensureColumn(db, 'cskh_scripts', 'version', 'INTEGER NOT NULL DEFAULT 1');
+      ensureColumn(db, 'cskh_scripts', 'is_approved', 'INTEGER NOT NULL DEFAULT 1');
+      ensureColumn(db, 'cskh_scripts', 'is_pinned', 'INTEGER NOT NULL DEFAULT 0');
+      ensureColumn(db, 'cskh_scripts', 'is_archived', 'INTEGER NOT NULL DEFAULT 0');
+      ensureColumn(db, 'creator_jobs', 'due_date', 'TEXT');
+      ensureColumn(db, 'creator_jobs', 'approval_status', "TEXT NOT NULL DEFAULT 'pending'");
+      ensureColumn(db, 'creator_jobs', 'ad_permission', 'INTEGER NOT NULL DEFAULT 0');
+      ensureColumn(db, 'creator_jobs', 'ad_permission_expiry', 'TEXT');
+      ensureColumn(db, 'creator_jobs', 'assignee_name', "TEXT NOT NULL DEFAULT ''");
+      ensureColumn(db, 'creator_jobs', 'sample_request_id', 'INTEGER');
+      ensureColumn(db, 'marketing_docs', 'is_current', 'INTEGER NOT NULL DEFAULT 0');
+      ensureColumn(db, 'marketing_docs', 'campaign_name', "TEXT NOT NULL DEFAULT ''");
+      ensureColumn(db, 'marketing_docs', 'channel_scope', "TEXT NOT NULL DEFAULT ''");
+      ensureColumn(db, 'marketing_docs', 'product_ids', "TEXT NOT NULL DEFAULT ''");
+      ensureColumn(db, 'marketing_docs', 'start_date', 'TEXT');
+      ensureColumn(db, 'marketing_docs', 'end_date', 'TEXT');
+      ensureColumn(db, 'studios', 'price_hourly', 'INTEGER NOT NULL DEFAULT 0');
+      ensureColumn(db, 'studios', 'price_overnight', 'INTEGER NOT NULL DEFAULT 0');
+      ensureColumn(db, 'brand_items', 'version', 'INTEGER NOT NULL DEFAULT 1');
+      ensureColumn(db, 'brand_items', 'approved_by', "TEXT NOT NULL DEFAULT ''");
+      ensureColumn(db, 'brand_items', 'effective_date', 'TEXT');
+      ensureColumn(db, 'brand_items', 'usage_places', "TEXT NOT NULL DEFAULT ''");
+
+      db.exec(`
+        CREATE UNIQUE INDEX IF NOT EXISTS idx_tasks_request_id
+        ON tasks(request_id)
+        WHERE request_id IS NOT NULL AND TRIM(request_id) != '';
+
+        CREATE TABLE IF NOT EXISTS policies (
+          id INTEGER PRIMARY KEY AUTOINCREMENT,
+          slug TEXT UNIQUE NOT NULL,
+          category TEXT NOT NULL DEFAULT 'general',
+          title TEXT NOT NULL,
+          content TEXT NOT NULL DEFAULT '',
+          effective_date TEXT NOT NULL DEFAULT '2026-12-01',
+          approved_by TEXT NOT NULL DEFAULT 'Chủ shop QNS',
+          is_active INTEGER NOT NULL DEFAULT 1,
+          version INTEGER NOT NULL DEFAULT 1,
+          updated_at TEXT NOT NULL DEFAULT (datetime('now'))
+        );
+      `);
+
+      // Mark unverified website products (no variants, no price, 0 stock) as stock_verified = 0
+      db.prepare(`
+        UPDATE products
+        SET stock_verified = 0
+        WHERE source = 'website'
+          AND (price IS NULL OR price <= 0)
+          AND (total_stock IS NULL OR total_stock <= 0)
+          AND id NOT IN (SELECT DISTINCT product_id FROM product_variants)
+      `).run();
+
+      // Mark latest marketing doc as current if none marked yet
+      const hasCurrentDoc = db.prepare('SELECT COUNT(*) AS c FROM marketing_docs WHERE is_current = 1').get().c;
+      if (hasCurrentDoc === 0) {
+        db.prepare('UPDATE marketing_docs SET is_current = 1 WHERE id = (SELECT MAX(id) FROM marketing_docs)').run();
+      }
+
+      // Separate hourly vs overnight pricing on studios
+      const allStudios = db.prepare('SELECT id, price_text, price_min FROM studios').all();
+      const updStudioPrice = db.prepare('UPDATE studios SET price_hourly = ?, price_overnight = ? WHERE id = ?');
+      for (const st of allStudios) {
+        const txt = String(st.price_text || '').toLowerCase();
+        const hourlyMatch = txt.match(/([\d.,]+)\s*(?:k|000)?\s*\/\s*(?:h|giờ)/i);
+        const nightMatch = txt.match(/([\d.,]+)\s*(?:k|000)?\s*\/\s*(?:đêm|ngày|night)/i);
+        const parseUnit = (m) => {
+          if (!m) return 0;
+          const raw = m[1];
+          const num = parseVndNumber(raw, 0) || 0;
+          return num > 0 && num < 5000 ? num * 1000 : num;
+        };
+        const pH = parseUnit(hourlyMatch);
+        const pN = parseUnit(nightMatch) || (!pH && (txt.includes('đêm') || txt.includes('ngày')) ? (st.price_min || 0) : 0);
+        updStudioPrice.run(pH, pN, st.id);
+      }
+
+      // Seed standard shop policies
+      const policySeeds = [
+        [
+          'shipping-policy',
+          'shipping',
+          'Chính sách vận chuyển & Freeship',
+          'Đơn vị vận chuyển mặc định: Viettel Post. Miễn phí vận chuyển toàn quốc cho đơn từ 500.000 ₫; phí giao tiêu chuẩn nội thành Hà Nội 10.000 ₫ – 30.000 ₫. Thời gian giao dự kiến: nội thành Hà Nội 1–2 ngày, các tỉnh khác 2–4 ngày.',
+          '2026-12-01',
+        ],
+        [
+          'payment-vietqr-cod',
+          'payment',
+          'Quy trình xác nhận VietQR & COD',
+          'Đơn VietQR chờ kiểm tra giao dịch thực nhận khớp mã đơn và số tiền trước khi chuyển Đã xác nhận / đóng gói (mốc kiểm tra 24h cần chủ shop chốt ngoại lệ). Đơn COD có thể đi đóng gói theo quy định và giữ trạng thái Chờ thu cho tới khi đối soát tiền về từ Viettel Post.',
+          '2026-12-01',
+        ],
+        [
+          'exchange-size-policy',
+          'exchange',
+          'Chính sách đổi size & đổi trả sản phẩm',
+          'Hỗ trợ đổi size trong vòng 7 ngày kể từ ngày nhận hàng với sản phẩm còn nguyên tem mác, chưa qua giặt ủi hoặc sử dụng. Liên hệ CSKH kèm mã đơn và size muốn đổi để kiểm tra tồn khả dụng thực tế theo màu/size.',
+          '2026-12-01',
+        ],
+        [
+          'fabric-oeko-tex',
+          'quality',
+          'Tiêu chuẩn chất liệu & An toàn OEKO-TEX',
+          'Các dòng Cotton-Modal, Modal Spandex, Tencel Lyocell định lượng 165 GSM thoáng khí 4 mùa, chọn lọc theo tiêu chuẩn an toàn dệt may OEKO-TEX Standard 100. Chỉ sử dụng các khẳng định đã được duyệt gắn với đúng mẫu.',
+          '2026-12-01',
+        ],
+      ];
+      const insPolicy = db.prepare(`
+        INSERT OR IGNORE INTO policies (slug, category, title, content, effective_date, approved_by, is_active)
+        VALUES (?, ?, ?, ?, ?, 'Chủ shop QNS', 1)
+      `);
+      for (const [slug, cat, title, content, eff] of policySeeds) {
+        insPolicy.run(slug, cat, title, content, eff);
+      }
+
+      db.prepare("INSERT INTO schema_migrations (version, name) VALUES (2, 'restructure_v1_columns_policies_versions')").run();
+      db.exec('COMMIT;');
+    } catch (err) {
+      db.exec('ROLLBACK;');
+      throw err;
+    }
+  }
 }
 
 /**

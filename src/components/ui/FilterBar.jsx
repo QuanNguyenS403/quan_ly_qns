@@ -17,7 +17,7 @@ export default function FilterBar({
     <div className="qns-card p-3.5 sm:p-4 space-y-3">
       <div className="flex flex-col lg:flex-row gap-2.5">
         {onSearchChange && (
-          <div className="relative flex-1 min-w-[220px]">
+          <div className="relative flex-1 min-w-0">
             <label className="sr-only" htmlFor="qns-filter-search">
               {searchPlaceholder}
             </label>

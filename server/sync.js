@@ -1453,8 +1453,8 @@ export async function syncWebsiteSitemap(db, triggerType = 'manual') {
     let added = 0;
     const findExisting = db.prepare('SELECT id FROM products WHERE slug = ? OR website_url = ?');
     const insertWebProduct = db.prepare(`
-      INSERT INTO products (id, slug, name, subtitle, collection, price, status, source, website_url, external_key, updated_at)
-      VALUES (?, ?, ?, 'Đồng bộ từ sitemap quannguyens.com (cần bổ sung chi tiết)', 'QuanNguyenS Live', 0, 'active', 'website', ?, ?, datetime('now'))
+      INSERT INTO products (id, slug, name, subtitle, collection, price, stock_verified, status, source, website_url, external_key, updated_at)
+      VALUES (?, ?, ?, 'Đồng bộ từ sitemap quannguyens.com (cần bổ sung chi tiết)', 'QuanNguyenS Live', 0, 0, 'active', 'website', ?, ?, datetime('now'))
     `);
 
     for (const url of productUrls) {

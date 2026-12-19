@@ -1,33 +1,93 @@
-import React from 'react';
-import { NavLink } from 'react-router-dom';
-import { ExternalLink, LogOut, PanelLeftClose, PanelLeftOpen, X } from 'lucide-react';
-import { NAV_GROUPS } from '../../lib/navigation';
-import { getRoleLabel } from '../../lib/labels';
+import React, { useState, useEffect } from 'react';
+import { Link, useLocation } from 'react-router-dom';
+import {
+  ExternalLink,
+  LogOut,
+  PanelLeftClose,
+  PanelLeftOpen,
+  X,
+  ChevronDown,
+  Pin,
+  UserCog,
+} from 'lucide-react';
+import { NAV_GROUPS, ALL_NAV_ITEMS, findNavByPath } from '../../lib/navigation';
+import { getJobRoleLabel } from '../../lib/labels';
+
+function isItemActive(item, pathname, search) {
+  const cleanSearch = String(search || '').replace(/^\?/, '');
+  if (item.matchQuery) {
+    return pathname === item.matchPath && cleanSearch.includes(item.matchQuery);
+  }
+  if (item.path === '/san-pham' && cleanSearch.includes('view=inventory')) return false;
+  if (item.path === '/voucher-chinh-sach' && cleanSearch.includes('tab=policies')) return false;
+  if (item.path === '/checklist-ghi-chu' && cleanSearch.includes('view=notes')) return false;
+  return pathname === item.path || pathname.startsWith(`${item.path}/`);
+}
 
 function SidebarContent({ user, collapsed, onToggleCollapse, onCloseMobile, onLogout }) {
+  const location = useLocation();
   const isAdmin = user?.role === 'admin';
   const visibleGroups = NAV_GROUPS.filter((g) => !g.adminOnly || isAdmin);
+  const { group: activeGroup } = findNavByPath(location.pathname, location.search);
+
+  const [openGroupId, setOpenGroupId] = useState(activeGroup?.id || 'today');
+  useEffect(() => {
+    if (activeGroup?.id) setOpenGroupId(activeGroup.id);
+  }, [activeGroup?.id]);
+
+  const pinStorageKey = `qns_pins_${user?.id || 'default'}`;
+  const [pinnedIds, setPinnedIds] = useState(() => {
+    try {
+      const saved = localStorage.getItem(pinStorageKey);
+      if (saved) {
+        const parsed = JSON.parse(saved);
+        if (Array.isArray(parsed)) return parsed.slice(0, 3);
+      }
+    } catch {
+      // ignore
+    }
+    return ['orders', 'scripts', 'inventory-sku'];
+  });
+
+  function togglePin(e, itemId) {
+    e.preventDefault();
+    e.stopPropagation();
+    setPinnedIds((prev) => {
+      const exists = prev.includes(itemId);
+      const next = exists ? prev.filter((id) => id !== itemId) : [...prev, itemId].slice(-3);
+      try {
+        localStorage.setItem(pinStorageKey, JSON.stringify(next));
+      } catch {
+        // ignore
+      }
+      return next;
+    });
+  }
+
+  const pinnedItems = pinnedIds
+    .map((id) => ALL_NAV_ITEMS.find((it) => it.id === id))
+    .filter((it) => it && (!it.group?.adminOnly || isAdmin));
 
   return (
     <div className="flex flex-col h-full justify-between">
-      <div className="space-y-4 overflow-y-auto pr-1">
+      <div className="space-y-3 overflow-y-auto pr-1">
         {/* Brand header */}
-        <div className="flex items-center justify-between gap-2 pb-3 border-b border-white/10">
-          <div className="flex items-center gap-3 min-w-0">
+        <div className="flex items-center justify-between gap-2 pb-2.5 border-b border-white/10">
+          <Link to="/tong-quan" onClick={() => onCloseMobile?.()} className="flex items-center gap-2.5 min-w-0">
             <img
               src="/logo.jpg"
               alt="QuanNguyenS Logo"
-              className="w-9 h-9 rounded-xl object-cover border border-amber-400/35 shrink-0"
+              className="w-8 h-8 rounded-xl object-cover border border-amber-400/35 shrink-0"
             />
             {!collapsed && (
               <div className="min-w-0">
-                <div className="font-serif-brand text-xl font-semibold text-white tracking-wide leading-tight truncate">
+                <div className="font-serif-brand text-lg font-semibold text-white tracking-wide leading-tight truncate">
                   QuanNguyen·S
                 </div>
-                <div className="text-xs text-amber-300 truncate">Quản trị nội bộ</div>
+                <div className="text-[11px] text-amber-300 truncate">Quản trị nội bộ</div>
               </div>
             )}
-          </div>
+          </Link>
 
           {onToggleCollapse && (
             <button
@@ -53,72 +113,163 @@ function SidebarContent({ user, collapsed, onToggleCollapse, onCloseMobile, onLo
           )}
         </div>
 
-        {/* 8 Navigation Groups */}
-        <nav aria-label="Điều hướng chính" className="space-y-4">
-          {visibleGroups.map((group) => (
-            <div key={group.id} className="space-y-1">
-              {!collapsed && (
-                <div className="px-2.5 text-xs font-semibold text-slate-400 tracking-wide">
-                  {group.label}
-                </div>
-              )}
-              <div className="space-y-0.5">
-                {group.items.map((item) => {
-                  const Icon = item.icon;
-                  return (
-                    <NavLink
-                      key={item.id}
-                      to={item.path}
-                      onClick={() => onCloseMobile?.()}
-                      title={collapsed ? item.label : undefined}
-                      className={({ isActive }) =>
-                        `flex items-center gap-3 px-3 py-2.5 min-h-[44px] sm:min-h-[38px] rounded-xl text-xs font-medium transition ${
-                          collapsed ? 'justify-center px-2' : ''
-                        } ${
-                          isActive
-                            ? 'bg-amber-400/15 text-amber-300 border border-amber-400/30 font-semibold'
-                            : 'text-slate-200 hover:bg-white/5 hover:text-white border border-transparent'
-                        }`
-                      }
-                    >
-                      <Icon className="w-4 h-4 shrink-0" />
-                      {!collapsed && <span className="truncate">{item.label}</span>}
-                    </NavLink>
-                  );
-                })}
-              </div>
+        {/* Pinned shortcuts (max 3 per user) */}
+        {!collapsed && pinnedItems.length > 0 && (
+          <div className="space-y-1 pb-2 border-b border-white/10">
+            <div className="px-2 text-[11px] font-semibold text-slate-400 uppercase tracking-wider flex items-center justify-between">
+              <span>Lối tắt đã ghim</span>
+              <span className="text-[10px] text-slate-500">{pinnedItems.length}/3</span>
             </div>
-          ))}
+            <div className="space-y-0.5">
+              {pinnedItems.map((item) => {
+                const Icon = item.icon;
+                const active = isItemActive(item, location.pathname, location.search);
+                return (
+                  <Link
+                    key={`pin-${item.id}`}
+                    to={item.path}
+                    onClick={() => onCloseMobile?.()}
+                    className={`flex items-center justify-between gap-2 px-2.5 py-1.5 rounded-lg text-xs transition ${
+                      active
+                        ? 'bg-amber-400/15 text-amber-300 font-semibold'
+                        : 'text-slate-300 hover:bg-white/5 hover:text-white'
+                    }`}
+                  >
+                    <span className="flex items-center gap-2 min-w-0">
+                      <Icon className="w-3.5 h-3.5 shrink-0 text-amber-300" />
+                      <span className="truncate">{item.label}</span>
+                    </span>
+                    <button
+                      type="button"
+                      onClick={(e) => togglePin(e, item.id)}
+                      title="Bỏ ghim lối tắt"
+                      aria-label={`Bỏ ghim ${item.label}`}
+                      className="text-amber-300 hover:text-rose-300 p-0.5 cursor-pointer"
+                    >
+                      <Pin className="w-3 h-3 fill-current" />
+                    </button>
+                  </Link>
+                );
+              })}
+            </div>
+          </div>
+        )}
+
+        {/* Accordion 6 Business Entry Points + Footer Admin */}
+        <nav aria-label="Điều hướng chính" className="space-y-1.5">
+          {visibleGroups.map((group) => {
+            const isExpanded = collapsed || openGroupId === group.id;
+            const hasActive = group.items.some((it) => isItemActive(it, location.pathname, location.search));
+            return (
+              <div
+                key={group.id}
+                className={group.isFooterGroup ? 'pt-2 mt-2 border-t border-white/10 space-y-1' : 'space-y-0.5'}
+              >
+                {!collapsed && (
+                  <button
+                    type="button"
+                    onClick={() => setOpenGroupId((prev) => (prev === group.id ? '' : group.id))}
+                    aria-expanded={isExpanded}
+                    className={`w-full flex items-center justify-between px-2.5 py-1.5 rounded-lg text-xs font-semibold tracking-wide transition cursor-pointer ${
+                      hasActive ? 'text-amber-300 bg-white/[0.04]' : 'text-slate-300 hover:text-white hover:bg-white/[0.03]'
+                    }`}
+                  >
+                    <span>{group.label}</span>
+                    <ChevronDown
+                      className={`w-3.5 h-3.5 transition-transform ${isExpanded ? 'rotate-180 text-amber-300' : 'text-slate-400'}`}
+                    />
+                  </button>
+                )}
+
+                {isExpanded && (
+                  <div className="space-y-0.5 pl-1">
+                    {group.items.map((item) => {
+                      const Icon = item.icon;
+                      const active = isItemActive(item, location.pathname, location.search);
+                      const isPinned = pinnedIds.includes(item.id);
+                      return (
+                        <div key={item.id} className="group flex items-center gap-1">
+                          <Link
+                            to={item.path}
+                            onClick={() => onCloseMobile?.()}
+                            title={collapsed ? item.label : undefined}
+                            className={`flex-1 min-w-0 flex items-center gap-2.5 px-2.5 py-2 min-h-[40px] sm:min-h-[34px] rounded-xl text-xs font-medium transition ${
+                              collapsed ? 'justify-center px-2' : ''
+                            } ${
+                              active
+                                ? 'bg-amber-400/15 text-amber-300 border border-amber-400/30 font-semibold'
+                                : 'text-slate-200 hover:bg-white/5 hover:text-white border border-transparent'
+                            }`}
+                          >
+                            <Icon className="w-4 h-4 shrink-0" />
+                            {!collapsed && <span className="truncate">{item.label}</span>}
+                          </Link>
+                          {!collapsed && (
+                            <button
+                              type="button"
+                              onClick={(e) => togglePin(e, item.id)}
+                              title={isPinned ? 'Bỏ ghim' : 'Ghim lối tắt (tối đa 3)'}
+                              aria-label={isPinned ? `Bỏ ghim ${item.label}` : `Ghim ${item.label}`}
+                              className={`p-1 rounded-md transition cursor-pointer ${
+                                isPinned
+                                  ? 'text-amber-300 opacity-100'
+                                  : 'text-slate-500 opacity-0 group-hover:opacity-100 hover:text-amber-300'
+                              }`}
+                            >
+                              <Pin className={`w-3 h-3 ${isPinned ? 'fill-current' : ''}`} />
+                            </button>
+                          )}
+                        </div>
+                      );
+                    })}
+                  </div>
+                )}
+              </div>
+            );
+          })}
         </nav>
       </div>
 
       {/* Footer */}
-      <div className="space-y-2.5 pt-3 border-t border-white/10 shrink-0">
+      <div className="space-y-2 pt-2.5 border-t border-white/10 shrink-0">
         {!collapsed && (
           <a
             href="https://quannguyens.com"
             target="_blank"
             rel="noreferrer"
-            className="flex items-center justify-between px-3 py-2.5 min-h-[44px] sm:min-h-0 rounded-xl bg-white/[0.03] hover:bg-white/[0.08] text-xs text-slate-200 border border-white/10 transition"
+            className="flex items-center justify-between px-3 py-2 rounded-xl bg-white/[0.03] hover:bg-white/[0.08] text-xs text-slate-200 border border-white/10 transition"
           >
             <span>quannguyens.com</span>
             <ExternalLink className="w-3.5 h-3.5 text-amber-300" />
           </a>
         )}
 
-        <div className={`flex items-center ${collapsed ? 'justify-center' : 'justify-between px-1.5'} gap-2`}>
+        <div className={`flex items-center ${collapsed ? 'justify-center' : 'justify-between px-1'} gap-1.5`}>
           {!collapsed && (
-            <div className="min-w-0">
-              <div className="text-xs font-semibold text-white truncate">{user?.name}</div>
-              <div className="text-xs text-slate-400 truncate">{getRoleLabel(user?.role)}</div>
-            </div>
+            <Link to="/tai-khoan" onClick={() => onCloseMobile?.()} className="min-w-0 flex-1 group">
+              <div className="text-xs font-semibold text-white truncate group-hover:text-amber-300 transition">
+                {user?.name}
+              </div>
+              <div className="text-[11px] text-slate-400 truncate">
+                {getJobRoleLabel(user?.job_role, user?.role)}
+              </div>
+            </Link>
           )}
+          <Link
+            to="/tai-khoan"
+            onClick={() => onCloseMobile?.()}
+            title="Hồ sơ cá nhân & Đổi mật khẩu"
+            aria-label="Hồ sơ cá nhân"
+            className="p-2 rounded-xl text-slate-300 hover:text-amber-300 hover:bg-white/5 flex items-center justify-center"
+          >
+            <UserCog className="w-4 h-4" />
+          </Link>
           <button
             type="button"
             onClick={onLogout}
             title="Đăng xuất"
             aria-label="Đăng xuất"
-            className="p-2 min-w-[44px] min-h-[44px] sm:min-w-0 sm:min-h-0 rounded-xl text-slate-300 hover:text-rose-300 hover:bg-rose-500/10 flex items-center justify-center cursor-pointer"
+            className="p-2 rounded-xl text-slate-300 hover:text-rose-300 hover:bg-rose-500/10 flex items-center justify-center cursor-pointer"
           >
             <LogOut className="w-4 h-4" />
           </button>
@@ -136,12 +287,20 @@ export default function Sidebar({
   onCloseMobile,
   onLogout,
 }) {
+  useEffect(() => {
+    if (!mobileOpen) return;
+    function onKeyDown(e) {
+      if (e.key === 'Escape') onCloseMobile?.();
+    }
+    window.addEventListener('keydown', onKeyDown);
+    return () => window.removeEventListener('keydown', onKeyDown);
+  }, [mobileOpen, onCloseMobile]);
+
   return (
     <>
-      {/* Desktop Sidebar */}
       <aside
-        className={`hidden lg:flex lg:flex-col border-r border-white/10 bg-[#0f1218] p-3.5 shrink-0 sticky top-0 h-screen transition-all duration-200 ${
-          collapsed ? 'lg:w-[74px]' : 'lg:w-64'
+        className={`hidden lg:flex lg:flex-col border-r border-white/10 bg-[#0f1218] p-3 shrink-0 sticky top-0 h-screen transition-all duration-200 ${
+          collapsed ? 'lg:w-[72px]' : 'lg:w-[232px]'
         }`}
       >
         <SidebarContent
@@ -152,7 +311,6 @@ export default function Sidebar({
         />
       </aside>
 
-      {/* Mobile Drawer */}
       {mobileOpen && (
         <div
           className="fixed inset-0 z-50 lg:hidden bg-black/75 backdrop-blur-sm flex"

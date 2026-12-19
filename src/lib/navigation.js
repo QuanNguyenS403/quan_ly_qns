@@ -4,6 +4,7 @@ import {
   Users,
   Ticket,
   Package,
+  Layers,
   Calculator,
   Sparkles,
   Camera,
@@ -14,21 +15,27 @@ import {
   Megaphone,
   Globe,
   CheckSquare,
+  StickyNote,
   RefreshCw,
   KeyRound,
   ShieldCheck,
+  Shield,
 } from 'lucide-react';
 
+/**
+ * 6 business entry points + 1 Admin footer (Section 3 of v1.0 restructuring plan).
+ * Preserves all 18 canonical routes so existing bookmarks & links remain 100% compatible.
+ */
 export const NAV_GROUPS = [
   {
-    id: 'overview',
-    label: 'Tổng quan',
+    id: 'today',
+    label: 'Hôm nay',
     items: [
       {
         id: 'overview',
         path: '/tong-quan',
-        label: 'Tổng quan',
-        description: 'Theo dõi đơn cần xử lý hôm nay, tồn kho, doanh thu, lãi gộp và trạng thái đồng bộ.',
+        label: 'Việc cần xử lý & Báo cáo',
+        description: 'Ưu tiên việc cần xử lý ngay (mọi ngày) tách riêng khỏi báo cáo doanh thu theo kỳ.',
         icon: LayoutDashboard,
       },
     ],
@@ -41,21 +48,21 @@ export const NAV_GROUPS = [
         id: 'orders',
         path: '/don-hang',
         label: 'Đơn hàng',
-        description: 'Quản lý toàn bộ đơn hàng, trạng thái thanh toán, vận chuyển và lịch sử thay đổi.',
+        description: 'Hàng đợi chuyển khoản, COD, thiếu vận đơn và chi tiết từng đơn hàng.',
         icon: ShoppingBag,
       },
       {
         id: 'customers',
         path: '/khach-hang',
         label: 'Khách hàng',
-        description: 'Hồ sơ khách hàng, tổng chi tiêu, lịch sử đơn hàng và ghi chú chăm sóc.',
+        description: 'Hồ sơ khách hàng, tách giá trị đặt và thực thu, lịch sử mua.',
         icon: Users,
       },
       {
         id: 'vouchers',
         path: '/voucher-chinh-sach',
-        label: 'Voucher và chính sách',
-        description: 'Quản lý mã giảm giá, phí vận chuyển và quy trình thanh toán VietQR / COD.',
+        label: 'Voucher & chính sách',
+        description: 'Quản lý mã giảm giá và chính sách vận chuyển, VietQR, COD, đổi size.',
         icon: Ticket,
       },
     ],
@@ -67,140 +74,172 @@ export const NAV_GROUPS = [
       {
         id: 'products',
         path: '/san-pham',
-        label: 'Sản phẩm',
-        description: 'Danh mục bộ pyjama, giá bán, màu, size, tồn kho chi tiết, chất liệu và ngũ hành.',
+        label: 'Danh mục',
+        description: 'Danh mục mẫu pyjama, giá bán, chất liệu, ngũ hành và dữ liệu cần bổ sung.',
         icon: Package,
+      },
+      {
+        id: 'inventory-sku',
+        path: '/san-pham?view=inventory',
+        matchPath: '/san-pham',
+        matchQuery: 'view=inventory',
+        label: 'Tồn theo SKU',
+        description: 'Kiểm tra tồn khả dụng từng màu/size, trạng thái chưa xác minh và lịch sử biến động.',
+        icon: Layers,
       },
       {
         id: 'costs',
         path: '/gia-von-chi-phi',
-        label: 'Giá vốn và chi phí',
-        description: 'Theo dõi nguyên vật liệu, chi phí xưởng, giá vốn từng bộ và lãi gộp sản phẩm.',
+        label: 'Giá vốn & chi phí',
+        description: 'Giá vốn theo lô, 24 khoản chi và đối soát tỷ lệ khớp giá vốn.',
         icon: Calculator,
       },
     ],
   },
   {
-    id: 'marketing',
-    label: 'Marketing và creator',
-    items: [
-      {
-        id: 'creators',
-        path: '/creator',
-        label: 'Creator',
-        description: 'Quản lý danh sách KOL, KOC, đơn đăng ký nhận mẫu và video trả job.',
-        icon: Sparkles,
-      },
-      {
-        id: 'lookbook',
-        path: '/lookbook-studio',
-        label: 'Lookbook và studio',
-        description: 'Quản lý mẫu lookbook, địa điểm homestay và studio chụp hình.',
-        icon: Camera,
-      },
-      {
-        id: 'marketing-plans',
-        path: '/ke-hoach-marketing',
-        label: 'Kế hoạch marketing',
-        description: 'Tập hợp tài liệu kế hoạch và liên kết triển khai marketing.',
-        icon: FileSpreadsheet,
-      },
-    ],
-  },
-  {
-    id: 'cskh',
-    label: 'Chăm sóc khách hàng',
+    id: 'consulting',
+    label: 'Tư vấn',
     items: [
       {
         id: 'scripts',
         path: '/kich-ban-chot-don',
-        label: 'Kịch bản chốt đơn',
-        description: 'Kho kịch bản tư vấn mẫu, đòn bẩy tâm lý và mẹo chốt đơn thực chiến.',
+        label: 'Kịch bản',
+        description: 'Tìm nhanh lời đáp đã duyệt gửi khách, ghim của tôi và hướng dẫn tâm lý.',
         icon: MessageSquareQuote,
       },
       {
         id: 'insights',
         path: '/insight-khach-hang',
-        label: 'Insight khách hàng',
-        description: 'Tổng hợp nỗi đau, tâm lý, động cơ ẩn sâu và hướng tư vấn cho shop.',
+        label: 'Nhu cầu khách hàng',
+        description: '157 insight khách hàng phân theo tần suất chuẩn hóa và liên kết kịch bản.',
         icon: Lightbulb,
+      },
+      {
+        id: 'policies-shortcut',
+        path: '/voucher-chinh-sach?tab=policies',
+        matchPath: '/voucher-chinh-sach',
+        matchQuery: 'tab=policies',
+        label: 'Chính sách áp dụng',
+        description: 'Tra nhanh chính sách đổi size, phí ship và quy trình thanh toán có hiệu lực.',
+        icon: Shield,
       },
     ],
   },
   {
-    id: 'brand',
-    label: 'Thương hiệu và website',
+    id: 'marketing',
+    label: 'Marketing',
     items: [
       {
-        id: 'brand',
-        path: '/thuong-hieu',
-        label: 'Thương hiệu',
-        description: 'Bản gốc định vị, slogan, tuyên ngôn, đối tượng khách và tiêu chuẩn QuanNguyen·S.',
-        icon: Crown,
+        id: 'campaigns',
+        path: '/ke-hoach-marketing',
+        label: 'Chiến dịch',
+        description: 'Tài liệu hiện hành mỗi chiến dịch, phạm vi kênh và công việc liên quan.',
+        icon: FileSpreadsheet,
+      },
+      {
+        id: 'creators',
+        path: '/creator',
+        label: 'Creator',
+        description: 'KOL, KOC, đăng ký nhận mẫu, video trả job và đối soát minh bạch.',
+        icon: Sparkles,
       },
       {
         id: 'content',
         path: '/noi-dung-kenh',
-        label: 'Nội dung và kênh',
-        description: 'Quản lý bài viết, caption mẫu cho Fanpage, Instagram và TikTok.',
+        label: 'Nội dung & kênh',
+        description: 'Bài viết và lịch đăng cho Fanpage, Instagram, TikTok, Threads.',
         icon: Megaphone,
       },
       {
-        id: 'website',
-        path: '/website-du-an',
-        label: 'Website và dự án',
-        description: 'Theo dõi website quannguyens.com, landing page, Shopify theme và chatbot AI.',
-        icon: Globe,
+        id: 'lookbook',
+        path: '/lookbook-studio',
+        label: 'Lookbook & studio',
+        description: 'Tách riêng Người mẫu, Địa điểm/Studio và Buổi chụp kèm so sánh đơn giá.',
+        icon: Camera,
+      },
+      {
+        id: 'brand',
+        path: '/thuong-hieu',
+        label: 'Thương hiệu',
+        description: 'Định vị, slogan, đối tượng mục tiêu, chất liệu và nhận diện chuẩn.',
+        icon: Crown,
       },
     ],
   },
   {
-    id: 'tasks',
+    id: 'work',
     label: 'Công việc',
     items: [
       {
         id: 'checklist',
         path: '/checklist-ghi-chu',
-        label: 'Checklist và ghi chú',
-        description: 'Theo dõi công việc cần làm, mức ưu tiên, hạn hoàn thành và ghi chú tự do.',
+        label: 'Việc của tôi',
+        description: 'Checklist công việc theo trạng thái, hạn hoàn thành và điều khiển bàn phím.',
         icon: CheckSquare,
+      },
+      {
+        id: 'projects',
+        path: '/website-du-an',
+        label: 'Dự án',
+        description: 'Theo dõi website quannguyens.com, Shopify, chatbot và tiến độ việc liên quan.',
+        icon: Globe,
+      },
+      {
+        id: 'notes',
+        path: '/checklist-ghi-chu?view=notes',
+        matchPath: '/checklist-ghi-chu',
+        matchQuery: 'view=notes',
+        label: 'Ghi chú',
+        description: 'Ghi chú tự do có thể chuyển thành công việc hai chiều.',
+        icon: StickyNote,
       },
     ],
   },
   {
-    id: 'system',
-    label: 'Hệ thống',
+    id: 'admin',
+    label: 'Quản trị',
     adminOnly: true,
+    isFooterGroup: true,
     items: [
       {
         id: 'sync-sources',
         path: '/he-thong/nguon-dong-bo',
-        label: 'Nguồn và đồng bộ',
-        description: 'Quản lý nguồn Google Sheet, sitemap, lịch đồng bộ, nhật ký và độ phủ cột.',
+        label: 'Đồng bộ',
+        description: 'Tình trạng nguồn dữ liệu, ngoại lệ đồng bộ và cấu hình ánh xạ quản trị.',
         icon: RefreshCw,
       },
       {
         id: 'api-keys',
         path: '/he-thong/api-khoa',
-        label: 'API và khoá',
-        description: 'Quản lý endpoint đẩy dữ liệu, khoá API theo hệ thống gọi và tài liệu kết nối.',
+        label: 'Tích hợp',
+        description: 'Kết nối ứng dụng, khoá API và hướng dẫn webhook theo loại dữ liệu.',
         icon: KeyRound,
       },
       {
         id: 'users-security',
         path: '/he-thong/nguoi-dung-bao-mat',
-        label: 'Người dùng và bảo mật',
-        description: 'Quản lý tài khoản, vai trò truy cập, đổi mật khẩu và nhật ký hành động.',
+        label: 'Thành viên & Nhật ký',
+        description: 'Quản lý thành viên theo vai trò công việc và nhật ký thay đổi hệ thống.',
         icon: ShieldCheck,
       },
     ],
   },
 ];
 
-export function findNavByPath(pathname) {
+export const ALL_NAV_ITEMS = NAV_GROUPS.flatMap((g) => g.items.map((it) => ({ ...it, group: g })));
+
+export function findNavByPath(pathname, search = '') {
+  const cleanSearch = String(search || '').replace(/^\?/, '');
   for (const group of NAV_GROUPS) {
     for (const item of group.items) {
-      if (pathname === item.path || pathname.startsWith(`${item.path}/`)) {
+      if (item.matchQuery && pathname === item.matchPath && cleanSearch.includes(item.matchQuery)) {
+        return { group, item };
+      }
+    }
+  }
+  for (const group of NAV_GROUPS) {
+    for (const item of group.items) {
+      if (!item.matchQuery && (pathname === item.path || pathname.startsWith(`${item.path}/`))) {
         return { group, item };
       }
     }

@@ -38,6 +38,8 @@ export default function DataTable({
   onRowClick,
   renderMobileCard,
   exportFileName,
+  canExport = true,
+  totalSummaryLabel,
 }) {
   const storageKey = `qns_cols_${tableId}`;
   const defaultVisible = useMemo(
@@ -64,6 +66,19 @@ export default function DataTable({
     () => columns.filter((c) => visibleKeys.includes(c.key) || c.alwaysVisible),
     [columns, visibleKeys]
   );
+
+  const optionalColsCount = columns.filter((c) => !c.alwaysVisible).length;
+  const visibleOptionalCount = activeColumns.filter((c) => !c.alwaysVisible).length;
+  const isSeverelyCollapsed = optionalColsCount >= 2 && visibleOptionalCount === 0;
+
+  function resetColumns() {
+    setVisibleKeys(defaultVisible);
+    try {
+      localStorage.removeItem(storageKey);
+    } catch {
+      // ignore
+    }
+  }
 
   function toggleColumn(key) {
     setVisibleKeys((prev) => {
@@ -120,9 +135,19 @@ export default function DataTable({
         <div>
           Hiển thị <strong className="text-white">{rows.length}</strong> /{' '}
           <strong className="text-white">{total}</strong> bản ghi
+          {totalSummaryLabel && <span className="ml-2 text-amber-300 font-medium">· {totalSummaryLabel}</span>}
         </div>
 
         <div className="flex items-center gap-2 relative">
+          {isSeverelyCollapsed && (
+            <button
+              type="button"
+              onClick={resetColumns}
+              className="px-3 py-1.5 rounded-xl bg-amber-500/15 border border-amber-500/30 text-amber-200 text-xs font-medium hover:bg-amber-500/20 cursor-pointer"
+            >
+              Khôi phục cột chuẩn
+            </button>
+          )}
           <div className="relative">
             <button
               type="button"
@@ -134,7 +159,7 @@ export default function DataTable({
               Chọn cột
             </button>
             {showColMenu && (
-              <div className="absolute right-0 mt-1.5 w-56 bg-[#171b24] border border-white/15 rounded-xl p-2 shadow-2xl z-30 space-y-1">
+              <div className="absolute right-0 mt-1.5 w-60 bg-[#171b24] border border-white/15 rounded-xl p-2 shadow-2xl z-30 space-y-1">
                 {columns
                   .filter((c) => !c.alwaysVisible)
                   .map((c) => (
@@ -151,18 +176,31 @@ export default function DataTable({
                       <span>{c.label}</span>
                     </label>
                   ))}
+                <div className="pt-1.5 mt-1 border-t border-white/10">
+                  <button
+                    type="button"
+                    onClick={() => {
+                      resetColumns();
+                      setShowColMenu(false);
+                    }}
+                    className="w-full px-2.5 py-1.5 rounded-lg text-left text-xs text-amber-300 hover:bg-white/5 font-medium cursor-pointer"
+                  >
+                    Khôi phục cột chuẩn
+                  </button>
+                </div>
               </div>
             )}
           </div>
 
-          {exportFileName && rows.length > 0 && (
+          {canExport && exportFileName && rows.length > 0 && (
             <button
               type="button"
               onClick={handleExportCsv}
+              title={`Xuất ${rows.length} dòng trên trang hiện tại`}
               className="px-3 py-2 min-h-[44px] sm:min-h-[36px] rounded-xl bg-[#12151c] hover:bg-white/5 border border-white/10 text-xs text-slate-200 inline-flex items-center gap-1.5 cursor-pointer"
             >
               <Download className="w-3.5 h-3.5 text-amber-300" />
-              Xuất CSV
+              Xuất CSV ({rows.length} dòng trang này)
             </button>
           )}
         </div>

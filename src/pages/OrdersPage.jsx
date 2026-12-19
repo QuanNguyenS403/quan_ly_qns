@@ -1,6 +1,6 @@
 import React, { useState, useEffect, useCallback, useMemo } from 'react';
 import { useParams, useSearchParams, useNavigate, useOutletContext, Link } from 'react-router-dom';
-import { Eye, ShoppingBag, CreditCard, Truck } from 'lucide-react';
+import { Eye, ShoppingBag, CreditCard, Truck, Clock, AlertTriangle } from 'lucide-react';
 import { apiFetch, formatVND, formatDateVN } from '../api';
 import PageHeader from '../components/ui/PageHeader';
 import SummaryCards from '../components/ui/SummaryCards';
@@ -16,6 +16,21 @@ import {
   getSourceLabel,
 } from '../lib/labels';
 
+const QUICK_QUEUES = [
+  { id: '', label: 'Tất cả đơn' },
+  { id: 'verify_transfer', label: 'Chờ kiểm tra CK' },
+  { id: 'cod_unsettled', label: 'COD chưa đối soát' },
+  { id: 'missing_tracking', label: 'Thiếu vận đơn' },
+  { id: 'exceptions', label: 'Ngoại lệ / Huỷ / Hoàn' },
+];
+
+const PROOF_LABELS = {
+  none: 'Chưa có chứng từ',
+  submitted: 'Khách đã gửi ảnh CK',
+  verified: 'Đã khớp giao dịch',
+  mismatch: 'Lệch tiền / Cần đối soát',
+};
+
 export default function OrdersPage() {
   const { orderCode } = useParams();
   const [searchParams, setSearchParams] = useSearchParams();
@@ -24,8 +39,10 @@ export default function OrdersPage() {
 
   const [orders, setOrders] = useState([]);
   const [pagination, setPagination] = useState({ page: 1, pageSize: 25, total: 0, totalPages: 1 });
+  const [totals, setTotals] = useState({ totalCount: 0, pageCount: 1, filteredAmount: 0, pageAmount: 0 });
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState('');
+  const [showMoreFilters, setShowMoreFilters] = useState(false);
 
   const [selected, setSelected] = useState(null);
   const [items, setItems] = useState([]);
@@ -33,7 +50,10 @@ export default function OrdersPage() {
   const [auditHistory, setAuditHistory] = useState([]);
   const [facets, setFacets] = useState({ provinces: [], vouchers: [], sources: [] });
   const [saving, setSaving] = useState(false);
+  const [conflictMsg, setConflictMsg] = useState('');
 
+  const queue = searchParams.get('queue') || '';
+  const scope = searchParams.get('scope') || '';
   const q = searchParams.get('q') || '';
   const status = searchParams.get('status') || '';
   const paymentStatus = searchParams.get('paymentStatus') || '';
@@ -77,6 +97,8 @@ export default function OrdersPage() {
         pageSize: String(pageSize),
         sortBy,
         sortDir,
+        ...(queue ? { queue } : {}),
+        ...(scope ? { scope } : {}),
         ...(q ? { q } : {}),
         ...(status ? { status } : {}),
         ...(paymentStatus ? { paymentStatus } : {}),
@@ -90,24 +112,32 @@ export default function OrdersPage() {
       const data = await apiFetch(`/api/orders?${qs.toString()}`);
       setOrders(data.orders || []);
       setPagination(data.pagination || { page: 1, pageSize, total: (data.orders || []).length, totalPages: 1 });
+      setTotals(
+        data.totals || {
+          totalCount: (data.orders || []).length,
+          pageCount: 1,
+          filteredAmount: (data.orders || []).reduce((s, o) => s + (Number(o.total_amount) || 0), 0),
+          pageAmount: (data.orders || []).reduce((s, o) => s + (Number(o.total_amount) || 0), 0),
+        }
+      );
     } catch (err) {
       setError(err.message || 'Không thể tải danh sách đơn hàng');
     } finally {
       setLoading(false);
     }
-  }, [page, pageSize, sortBy, sortDir, q, status, paymentStatus, province, voucher, source, hasTracking, from, to]);
+  }, [page, pageSize, sortBy, sortDir, queue, scope, q, status, paymentStatus, province, voucher, source, hasTracking, from, to]);
 
   useEffect(() => {
     loadOrders();
   }, [loadOrders, refreshTick]);
 
-  // Open detail drawer when URL has :orderCode
   useEffect(() => {
     if (!orderCode) {
       setSelected(null);
       setItems([]);
       setLinkedCustomer(null);
       setAuditHistory([]);
+      setConflictMsg('');
       return;
     }
     let active = true;
@@ -118,6 +148,7 @@ export default function OrdersPage() {
         setItems(data.items || []);
         setLinkedCustomer(data.customer || null);
         setAuditHistory(data.auditHistory || []);
+        setConflictMsg('');
       })
       .catch(() => {
         if (!active) return;
@@ -132,6 +163,7 @@ export default function OrdersPage() {
     e.preventDefault();
     if (!selected) return;
     setSaving(true);
+    setConflictMsg('');
     try {
       await apiFetch(`/api/orders/${encodeURIComponent(selected.order_code)}`, {
         method: 'PATCH',
@@ -141,46 +173,42 @@ export default function OrdersPage() {
           tracking_code: selected.tracking_code,
           carrier: selected.carrier,
           notes: selected.notes,
+          transfer_proof_status: selected.transfer_proof_status,
+          refunded_amount: selected.refunded_amount,
+          expectedVersion: selected.version,
         }),
       });
       triggerRefresh();
       navigate({ pathname: '/don-hang', search: searchParams.toString() });
     } catch (err) {
-      alert(err.message);
+      if (err.status === 409) {
+        setConflictMsg(err.message || 'Dữ liệu đơn hàng vừa có cập nhật mới. Hãy tải lại trước khi lưu.');
+      } else {
+        alert(err.message);
+      }
     } finally {
       setSaving(false);
     }
   }
 
-  const pageSummary = useMemo(() => {
-    const active = orders.filter((o) => o.order_status !== 'CANCELLED');
-    const awaiting = active.filter((o) => o.payment_status === 'AWAITING_PAYMENT' || o.payment_status === 'UNPAID').length;
-    const noTrack = active.filter((o) => !(o.tracking_code || '').trim()).length;
-    const value = active.reduce((s, o) => s + (Number(o.total_amount) || 0), 0);
-    return { total: pagination.total, awaiting, noTrack, value };
-  }, [orders, pagination.total]);
+  const canEdit = user?.role !== 'viewer';
 
   const columns = useMemo(
     () => [
       {
         key: 'order_code',
-        label: 'Mã đơn',
+        label: 'Mã đơn & Giờ',
         sortable: true,
         alwaysVisible: true,
         render: (o) => (
-          <span className="font-mono text-amber-300 font-semibold">{o.order_code}</span>
+          <div>
+            <span className="font-mono text-amber-300 font-semibold block">{o.order_code}</span>
+            <span className="text-[11px] text-slate-400">
+              {formatDateVN(o.order_date)} {o.order_time}
+            </span>
+          </div>
         ),
-      },
-      {
-        key: 'order_date',
-        label: 'Ngày giờ',
-        sortable: true,
-        render: (o) => (
-          <span className="whitespace-nowrap text-slate-300">
-            {formatDateVN(o.order_date)} <span className="text-slate-400">{o.order_time}</span>
-          </span>
-        ),
-        exportValue: (o) => `${formatDateVN(o.order_date)} ${o.order_time || ''}`,
+        exportValue: (o) => o.order_code,
       },
       {
         key: 'customer_name',
@@ -196,10 +224,11 @@ export default function OrdersPage() {
       {
         key: 'products_summary',
         label: 'Sản phẩm',
+        defaultHidden: false,
         render: (o) => (
-          <div>
-            <div className="text-slate-100">{o.products_summary || '—'}</div>
-            <div className="text-xs text-slate-400">
+          <div className="max-w-[220px]">
+            <div className="text-slate-100 truncate">{o.products_summary || '—'}</div>
+            <div className="text-xs text-slate-400 truncate">
               {o.variants_summary} {o.quantities_summary ? `(SL: ${o.quantities_summary})` : ''}
             </div>
           </div>
@@ -207,7 +236,7 @@ export default function OrdersPage() {
       },
       {
         key: 'total_amount',
-        label: 'Tổng cộng',
+        label: 'Tổng tiền',
         sortable: true,
         render: (o) => (
           <div className="whitespace-nowrap">
@@ -229,26 +258,24 @@ export default function OrdersPage() {
       },
       {
         key: 'order_status',
-        label: 'Trạng thái',
-        render: (o) => <StatusBadge code={o.order_status} label={getOrderStatusLabel(o.order_status)} />,
+        label: 'Trạng thái & Giao hàng',
+        render: (o) => (
+          <div className="space-y-1">
+            <StatusBadge code={o.order_status} label={getOrderStatusLabel(o.order_status)} />
+            <div className="text-[11px] text-slate-400">
+              {o.tracking_code ? <span className="font-mono text-sky-300">{o.tracking_code}</span> : 'Chưa có vận đơn'}
+            </div>
+          </div>
+        ),
         exportValue: (o) => getOrderStatusLabel(o.order_status),
       },
       {
-        key: 'tracking_code',
-        label: 'Vận chuyển',
-        render: (o) => (
-          <div>
-            <div className="text-slate-300">{o.carrier || '—'}</div>
-            {o.tracking_code && <div className="font-mono text-xs text-sky-300">{o.tracking_code}</div>}
-          </div>
-        ),
-      },
-      {
         key: 'actions',
-        label: 'Chi tiết',
+        label: 'Xem',
         alwaysVisible: true,
         noExport: true,
-        tdClass: 'text-right',
+        thClass: 'text-right sticky right-0 bg-[#141821]',
+        tdClass: 'text-right sticky right-0 bg-[#12151c]',
         render: (o) => (
           <button
             type="button"
@@ -256,7 +283,7 @@ export default function OrdersPage() {
               e.stopPropagation();
               navigate({ pathname: `/don-hang/${encodeURIComponent(o.order_code)}`, search: searchParams.toString() });
             }}
-            className="px-3 py-1.5 rounded-lg bg-white/5 hover:bg-white/10 text-slate-100 inline-flex items-center gap-1 cursor-pointer"
+            className="px-3 py-1.5 rounded-lg bg-white/5 hover:bg-amber-400/15 text-amber-300 font-medium inline-flex items-center gap-1 cursor-pointer"
           >
             <Eye className="w-3.5 h-3.5" /> Xem
           </button>
@@ -266,31 +293,111 @@ export default function OrdersPage() {
     [navigate, searchParams]
   );
 
-  const canEdit = user?.role !== 'viewer';
+  const activeFilterChips = [
+    queue && { key: 'queue', label: `Hàng đợi: ${QUICK_QUEUES.find((x) => x.id === queue)?.label || queue}` },
+    scope === 'open' && { key: 'scope', label: 'Loại trừ đơn đã huỷ (scope=open)' },
+    status && { key: 'status', label: `Đơn: ${getOrderStatusLabel(status)}` },
+    paymentStatus && { key: 'paymentStatus', label: `TT: ${getPaymentStatusLabel(paymentStatus)}` },
+    hasTracking && { key: 'hasTracking', label: `Vận đơn: ${hasTracking === 'yes' ? 'Đã có' : 'Chưa có'}` },
+    province && { key: 'province', label: `Tỉnh: ${province}` },
+    voucher && { key: 'voucher', label: `Voucher: ${voucher}` },
+    source && { key: 'source', label: `Nguồn: ${getSourceLabel(source)}` },
+    from && { key: 'from', label: `Từ: ${formatDateVN(from)}` },
+    to && { key: 'to', label: `Đến: ${formatDateVN(to)}` },
+  ].filter(Boolean);
+
+  const advancedFilters = [
+    {
+      key: 'province',
+      label: 'Tỉnh / TP',
+      allLabel: 'Tất cả tỉnh/TP',
+      value: province,
+      onChange: (val) => updateParam({ province: val }),
+      options: (facets.provinces || []).map((p) => ({ value: p, label: p })),
+    },
+    {
+      key: 'voucher',
+      label: 'Voucher',
+      allLabel: 'Tất cả voucher',
+      value: voucher,
+      onChange: (val) => updateParam({ voucher: val }),
+      options: (facets.vouchers || []).map((v) => ({ value: v, label: v })),
+    },
+    {
+      key: 'source',
+      label: 'Nguồn đơn',
+      allLabel: 'Tất cả nguồn',
+      value: source,
+      onChange: (val) => updateParam({ source: val }),
+      options: (facets.sources || []).map((s) => ({ value: s, label: getSourceLabel(s) })),
+    },
+    {
+      key: 'from',
+      type: 'date',
+      label: 'Từ ngày',
+      value: from,
+      onChange: (val) => updateParam({ from: val }),
+    },
+    {
+      key: 'to',
+      type: 'date',
+      label: 'Đến ngày',
+      value: to,
+      onChange: (val) => updateParam({ to: val }),
+    },
+  ];
 
   return (
-    <div className="space-y-5">
+    <div className="space-y-4">
       <PageHeader
         groupLabel="Bán hàng"
         title="Đơn hàng"
-        description="Quản lý toàn bộ đơn hàng, trạng thái thanh toán, vận chuyển và lịch sử xử lý."
+        description="Hàng đợi xử lý nhanh tách biệt VietQR và COD, giữ nguyên bộ lọc khi xem chi tiết."
         lastUpdatedAt={syncBrief?.lastSyncedAt}
         dataSource="sheet"
       />
 
+      {/* Hàng đợi nhanh */}
+      <div className="flex flex-wrap items-center gap-2">
+        {QUICK_QUEUES.map((qq) => {
+          const active = queue === qq.id;
+          return (
+            <button
+              key={qq.id || 'all'}
+              type="button"
+              onClick={() =>
+                updateParam({
+                  queue: qq.id,
+                  scope: qq.id && qq.id !== 'exceptions' ? 'open' : '',
+                  status: '',
+                  paymentStatus: '',
+                })
+              }
+              className={`px-3.5 py-2 rounded-xl text-xs font-semibold cursor-pointer transition ${
+                active
+                  ? 'bg-amber-400 text-slate-950'
+                  : 'bg-[#12151c] text-slate-200 border border-white/10 hover:bg-white/5'
+              }`}
+            >
+              {qq.label}
+            </button>
+          );
+        })}
+      </div>
+
       <SummaryCards
+        columns={3}
         cards={[
-          { label: 'Tổng số đơn theo bộ lọc', value: pageSummary.total, icon: ShoppingBag },
-          { label: 'Giá trị đơn trên trang', value: formatVND(pageSummary.value), icon: CreditCard },
-          { label: 'Chờ / chưa thanh toán', value: pageSummary.awaiting, icon: CreditCard },
-          { label: 'Chưa có mã vận đơn', value: pageSummary.noTrack, icon: Truck },
+          { label: 'Tổng đơn khớp bộ lọc', value: totals.totalCount, icon: ShoppingBag },
+          { label: 'Tổng giá trị toàn bộ lọc', value: formatVND(totals.filteredAmount), icon: CreditCard },
+          { label: 'Giá trị trên trang hiện tại', value: formatVND(totals.pageAmount), icon: Clock },
         ]}
       />
 
       <FilterBar
         searchValue={q}
         onSearchChange={(val) => updateParam({ q: val })}
-        searchPlaceholder="Tìm theo mã đơn, tên khách, SĐT, sản phẩm..."
+        searchPlaceholder="Tìm theo mã đơn, tên khách, SĐT, sản phẩm, vận đơn..."
         filters={[
           {
             key: 'status',
@@ -310,55 +417,7 @@ export default function OrdersPage() {
             onChange: (val) => updateParam({ paymentStatus: val }),
             options: Object.entries(PAYMENT_STATUS_LABELS).map(([value, label]) => ({ value, label })),
           },
-          {
-            key: 'hasTracking',
-            label: 'Mã vận đơn',
-            allLabel: 'Tất cả vận đơn',
-            value: hasTracking,
-            onChange: (val) => updateParam({ hasTracking: val }),
-            options: [
-              { value: 'yes', label: 'Đã có mã vận đơn' },
-              { value: 'no', label: 'Chưa có mã vận đơn' },
-            ],
-          },
-          {
-            key: 'province',
-            label: 'Tỉnh / TP',
-            allLabel: 'Tất cả tỉnh/TP',
-            value: province,
-            onChange: (val) => updateParam({ province: val }),
-            options: (facets.provinces || []).map((p) => ({ value: p, label: p })),
-          },
-          {
-            key: 'voucher',
-            label: 'Voucher',
-            allLabel: 'Tất cả voucher',
-            value: voucher,
-            onChange: (val) => updateParam({ voucher: val }),
-            options: (facets.vouchers || []).map((v) => ({ value: v, label: v })),
-          },
-          {
-            key: 'source',
-            label: 'Nguồn đơn',
-            allLabel: 'Tất cả nguồn',
-            value: source,
-            onChange: (val) => updateParam({ source: val }),
-            options: (facets.sources || []).map((s) => ({ value: s, label: getSourceLabel(s) })),
-          },
-          {
-            key: 'from',
-            type: 'date',
-            label: 'Từ ngày',
-            value: from,
-            onChange: (val) => updateParam({ from: val }),
-          },
-          {
-            key: 'to',
-            type: 'date',
-            label: 'Đến ngày',
-            value: to,
-            onChange: (val) => updateParam({ to: val }),
-          },
+          ...(showMoreFilters ? advancedFilters : []),
         ]}
         sortOptions={[
           { value: 'order_date:desc', label: 'Mới nhất trước' },
@@ -371,9 +430,31 @@ export default function OrdersPage() {
           const [sb, sd] = val.split(':');
           updateParam({ sortBy: sb, sortDir: sd });
         }}
-        hasActiveFilters={Boolean(q || status || paymentStatus || province || voucher || source || hasTracking || from || to)}
+        hasActiveFilters={activeFilterChips.length > 0 || Boolean(q)}
         onReset={() => setSearchParams(new URLSearchParams(), { replace: true })}
       />
+
+      <div className="flex flex-wrap items-center justify-between gap-2 text-xs">
+        <div className="flex flex-wrap items-center gap-1.5">
+          {activeFilterChips.map((c) => (
+            <button
+              key={c.key}
+              type="button"
+              onClick={() => updateParam({ [c.key]: '' })}
+              className="px-2.5 py-1 rounded-full bg-amber-500/15 border border-amber-500/30 text-amber-200 hover:bg-amber-500/25 cursor-pointer"
+            >
+              {c.label} ✕
+            </button>
+          ))}
+        </div>
+        <button
+          type="button"
+          onClick={() => setShowMoreFilters((v) => !v)}
+          className="text-amber-300 hover:underline font-medium cursor-pointer"
+        >
+          {showMoreFilters ? 'Ẩn lọc nâng cao ▲' : 'Lọc thêm (Tỉnh, Voucher, Nguồn, Ngày) ▼'}
+        </button>
+      </div>
 
       <DataTable
         tableId="orders"
@@ -393,18 +474,27 @@ export default function OrdersPage() {
           navigate({ pathname: `/don-hang/${encodeURIComponent(o.order_code)}`, search: searchParams.toString() })
         }
         exportFileName="don-hang-qns"
-        emptyTitle="Chưa có đơn hàng phù hợp"
-        emptyDescription="Thử bỏ bộ lọc hoặc bấm Đồng bộ để lấy đơn hàng mới nhất từ Google Sheet."
+        canExport={canEdit}
+        totalSummaryLabel={`Tổng lọc: ${formatVND(totals.filteredAmount)}`}
+        emptyTitle="Không có đơn hàng phù hợp"
+        emptyDescription="Thử xoá bớt bộ lọc hoặc chọn hàng đợi khác."
       />
 
       <DetailDrawer
         open={Boolean(selected)}
         onClose={() => navigate({ pathname: '/don-hang', search: searchParams.toString() })}
-        subtitle={selected?.order_code}
+        subtitle={`${selected?.order_code || ''} · Phiên bản v${selected?.version || 1}`}
         title={selected ? `${selected.customer_name} · ${selected.phone || ''}` : ''}
       >
         {selected && (
           <div className="space-y-5">
+            {conflictMsg && (
+              <div className="p-3 rounded-xl bg-rose-500/15 border border-rose-500/30 text-rose-200 text-xs flex items-center gap-2">
+                <AlertTriangle className="w-4 h-4 shrink-0" />
+                <span>{conflictMsg}</span>
+              </div>
+            )}
+
             <div className="p-4 rounded-xl bg-white/[0.03] border border-white/10 text-xs space-y-2">
               <div className="flex flex-wrap items-center justify-between gap-2">
                 <span className="text-slate-400">Khách hàng & Địa chỉ giao hàng</span>
@@ -419,8 +509,13 @@ export default function OrdersPage() {
               </div>
               <div className="text-white font-medium">{selected.full_address || selected.address || '—'}</div>
               <div className="text-slate-300">
-                Email: <span>{selected.email || '—'}</span> · Nguồn:{' '}
-                <span>{getSourceLabel(selected.source)}</span>
+                Email: <span>{selected.email || '—'}</span> · Nguồn: <span>{getSourceLabel(selected.source)}</span>
+              </div>
+              <div className="text-slate-300">
+                Tổng đơn: <strong className="text-amber-300">{formatVND(selected.total_amount)}</strong>
+                {Number(selected.refunded_amount) > 0 && (
+                  <span className="ml-2 text-rose-300">· Đã hoàn: {formatVND(selected.refunded_amount)}</span>
+                )}
               </div>
               {selected.voucher_code && (
                 <div className="text-emerald-300">
@@ -514,6 +609,34 @@ export default function OrdersPage() {
               </div>
 
               <div>
+                <label className="text-slate-300 block mb-1.5" htmlFor="ord-proof">Chứng từ chuyển khoản</label>
+                <select
+                  id="ord-proof"
+                  disabled={!canEdit}
+                  value={selected.transfer_proof_status || 'none'}
+                  onChange={(e) => setSelected({ ...selected, transfer_proof_status: e.target.value })}
+                  className="qns-input w-full px-3 py-2"
+                >
+                  {Object.entries(PROOF_LABELS).map(([val, lbl]) => (
+                    <option key={val} value={val}>{lbl}</option>
+                  ))}
+                </select>
+              </div>
+
+              <div>
+                <label className="text-slate-300 block mb-1.5" htmlFor="ord-refund">Số tiền hoàn (nếu có)</label>
+                <input
+                  id="ord-refund"
+                  type="number"
+                  min={0}
+                  disabled={!canEdit}
+                  value={selected.refunded_amount || 0}
+                  onChange={(e) => setSelected({ ...selected, refunded_amount: Number(e.target.value) || 0 })}
+                  className="qns-input w-full px-3 py-2"
+                />
+              </div>
+
+              <div>
                 <label className="text-slate-300 block mb-1.5" htmlFor="ord-carrier">Đơn vị vận chuyển</label>
                 <input
                   id="ord-carrier"
@@ -548,11 +671,7 @@ export default function OrdersPage() {
                 />
               </div>
 
-              <div className="sm:col-span-2 text-xs text-slate-400">
-                Lưu ý: Dữ liệu nguồn gốc được đồng bộ ưu tiên theo Google Sheet ở lần đồng bộ tiếp theo.
-              </div>
-
-              <div className="sm:col-span-2 flex justify-end gap-2 pt-2">
+              <div className="sm:col-span-2 flex justify-end gap-2 pt-2 border-t border-white/10">
                 <button
                   type="button"
                   onClick={() => navigate({ pathname: '/don-hang', search: searchParams.toString() })}

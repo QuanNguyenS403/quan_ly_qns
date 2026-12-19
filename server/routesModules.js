@@ -1,9 +1,50 @@
+import { getTodayVN } from './time.js';
+
 /**
  * Normalized business API routes for all 8 dashboard groups.
  */
 
+function normalizeText(str = '') {
+  return String(str || '')
+    .normalize('NFD')
+    .replace(/[\u0300-\u036f]/g, '')
+    .replace(/[đĐ]/g, 'd')
+    .toLowerCase()
+    .replace(/\s+/g, ' ')
+    .trim();
+}
+
+function normalizeFrequencyBucket(raw = '') {
+  const s = normalizeText(raw);
+  if (!s) return 'Khác';
+  if (s.includes('rat cao')) return 'Rất cao';
+  if (s.includes('cao')) return 'Cao';
+  if (s.includes('trung binh') || s.includes('vua')) return 'Trung bình';
+  if (s.includes('thap') || s.includes('it')) return 'Thấp';
+  return 'Khác';
+}
+
 export function registerModuleRoutes(app, db, { requireAuth, requireAdmin, requireWrite, writeAudit }) {
   // --- CUSTOMERS MERGE ---
+  app.get('/api/customers/merge-preview', requireAuth, requireWrite, (req, res) => {
+    const pId = Number(req.query.primaryId);
+    const dId = Number(req.query.duplicateId);
+    if (!pId || !dId || pId === dId) {
+      return res.status(400).json({ error: 'Vui lòng chọn hai hồ sơ khác nhau để xem trước khi gộp.' });
+    }
+    const primary = db.prepare('SELECT * FROM customers WHERE id = ?').get(pId);
+    const duplicate = db.prepare('SELECT * FROM customers WHERE id = ?').get(dId);
+    if (!primary || !duplicate) return res.status(404).json({ error: 'Không tìm thấy hồ sơ khách hàng.' });
+    const dupOrders = db.prepare('SELECT COUNT(*) AS c FROM orders WHERE customer_id = ?').get(dId).c;
+    const conflicts = [];
+    for (const [k, label] of [['name', 'Tên'], ['phone', 'Số điện thoại'], ['email', 'Email'], ['province', 'Khu vực']]) {
+      if (primary[k] && duplicate[k] && primary[k] !== duplicate[k]) {
+        conflicts.push({ field: k, label, primaryValue: primary[k], duplicateValue: duplicate[k] });
+      }
+    }
+    res.json({ primary, duplicate, duplicateOrdersCount: dupOrders, conflicts });
+  });
+
   app.post('/api/customers/merge', requireAuth, requireWrite, (req, res) => {
     const { primaryId, duplicateId } = req.body || {};
     const pId = Number(primaryId);
@@ -263,11 +304,42 @@ export function registerModuleRoutes(app, db, { requireAuth, requireAdmin, requi
     });
   });
 
+  app.get('/api/creators/reconciliation', requireAuth, (req, res) => {
+    const today = getTodayVN();
+    const totalRegistrations = db.prepare('SELECT COUNT(*) AS c FROM creator_sample_requests').get().c;
+    const allJobs = db.prepare('SELECT * FROM creator_jobs').all();
+    const uniqueUrlSet = new Set(
+      allJobs.map((j) => String(j.video_url || '').trim()).filter(Boolean)
+    );
+    const unmatchedJobs = allJobs.filter((j) => !j.creator_id);
+    const linkedCreatorIds = new Set(allJobs.filter((j) => j.creator_id && String(j.video_url || '').trim()).map((j) => j.creator_id));
+    const registrationsWithVideo = db
+      .prepare('SELECT DISTINCT id, creator_id FROM creator_sample_requests')
+      .all()
+      .filter((sr) => sr.creator_id && linkedCreatorIds.has(sr.creator_id)).length;
+    const overdueCount = allJobs.filter((j) => j.approval_status !== 'approved' && j.due_date && j.due_date < today).length;
+    const pendingReviewCount = allJobs.filter((j) => String(j.video_url || '').trim() && j.approval_status === 'pending').length;
+    const missingLinkCount = allJobs.filter((j) => !String(j.video_url || '').trim()).length;
+
+    res.json({
+      totalRegistrations,
+      registrationsWithVideo,
+      uniqueVideos: uniqueUrlSet.size,
+      totalJobRows: allJobs.length,
+      unmatchedVideos: unmatchedJobs.length,
+      overdueCount,
+      pendingReviewCount,
+      missingLinkCount,
+    });
+  });
+
   app.get('/api/creators/jobs', requireAuth, (req, res) => {
     const q = (req.query.q || '').toString().trim().toLowerCase();
     const platform = (req.query.platform || '').toString().trim();
+    const status = (req.query.status || '').toString().trim();
     const page = Math.max(1, Number(req.query.page) || 1);
     const pageSize = Math.min(200, Math.max(1, Number(req.query.pageSize) || 25));
+    const today = getTodayVN();
 
     let rows = db
       .prepare(
@@ -279,13 +351,16 @@ export function registerModuleRoutes(app, db, { requireAuth, requireAdmin, requi
       )
       .all();
     if (platform) rows = rows.filter((r) => r.platform === platform);
+    if (status === 'overdue') rows = rows.filter((r) => r.approval_status !== 'approved' && r.due_date && r.due_date < today);
+    else if (status === 'pending_review') rows = rows.filter((r) => Boolean((r.video_url || '').trim()) && (r.approval_status || 'pending') === 'pending');
+    else if (status === 'missing_link') rows = rows.filter((r) => !(r.video_url || '').trim());
+    else if (status === 'unmatched') rows = rows.filter((r) => !r.creator_id);
+    else if (status) rows = rows.filter((r) => (r.approval_status || 'pending') === status);
+
     if (q) {
-      rows = rows.filter(
-        (r) =>
-          (r.creator_name || '').toLowerCase().includes(q) ||
-          (r.tiktok_id || '').toLowerCase().includes(q) ||
-          (r.product_name_raw || '').toLowerCase().includes(q) ||
-          (r.video_url || '').toLowerCase().includes(q)
+      const qNorm = normalizeText(q);
+      rows = rows.filter((r) =>
+        normalizeText(`${r.creator_name} ${r.tiktok_id} ${r.product_name_raw} ${r.video_url} ${r.assignee_name}`).includes(qNorm)
       );
     }
     const total = rows.length;
@@ -295,6 +370,37 @@ export function registerModuleRoutes(app, db, { requireAuth, requireAdmin, requi
       jobs: rows.slice((safePage - 1) * pageSize, safePage * pageSize),
       pagination: { page: safePage, pageSize, total, totalPages },
     });
+  });
+
+  app.patch('/api/creators/jobs/:id', requireAuth, requireWrite, (req, res) => {
+    const id = Number(req.params.id);
+    const existing = db.prepare('SELECT * FROM creator_jobs WHERE id = ?').get(id);
+    if (!existing) return res.status(404).json({ error: 'Không tìm thấy đầu việc video.' });
+    const b = req.body || {};
+    db.prepare(`
+      UPDATE creator_jobs SET
+        creator_id = COALESCE(?, creator_id),
+        video_url = COALESCE(?, video_url),
+        due_date = COALESCE(?, due_date),
+        approval_status = COALESCE(?, approval_status),
+        ad_permission = COALESCE(?, ad_permission),
+        ad_permission_expiry = COALESCE(?, ad_permission_expiry),
+        assignee_name = COALESCE(?, assignee_name),
+        updated_at = datetime('now')
+      WHERE id = ?
+    `).run(
+      b.creator_id !== undefined ? (b.creator_id ? Number(b.creator_id) : null) : null,
+      b.video_url ?? null,
+      b.due_date ?? null,
+      b.approval_status ?? null,
+      b.ad_permission !== undefined ? (b.ad_permission ? 1 : 0) : null,
+      b.ad_permission_expiry ?? null,
+      b.assignee_name ?? null,
+      id
+    );
+    const updated = db.prepare('SELECT * FROM creator_jobs WHERE id = ?').get(id);
+    writeAudit(req, 'update', 'creator_job', String(id), existing, updated);
+    res.json({ job: updated });
   });
 
   app.get('/api/creators/:id', requireAuth, (req, res) => {
@@ -434,43 +540,145 @@ export function registerModuleRoutes(app, db, { requireAuth, requireAdmin, requi
   app.post('/api/marketing-docs', requireAuth, requireWrite, (req, res) => {
     const b = req.body || {};
     if (!b.title || !b.url) return res.status(400).json({ error: 'Thiếu tiêu đề hoặc liên kết tài liệu.' });
+    if (b.is_current) {
+      db.prepare('UPDATE marketing_docs SET is_current = 0 WHERE COALESCE(campaign_name, \'\') = ?').run(b.campaign_name || '');
+    }
     const info = db
-      .prepare('INSERT INTO marketing_docs (title, doc_type, owner_name, url, notes, source, external_key) VALUES (?, ?, ?, ?, ?, \'manual\', ?)')
-      .run(String(b.title).trim(), b.doc_type || 'plan', b.owner_name || '', String(b.url).trim(), b.notes || '', `mkt-manual-${Date.now()}`);
+      .prepare('INSERT INTO marketing_docs (title, doc_type, owner_name, url, notes, is_current, campaign_name, channel_scope, product_ids, start_date, end_date, source, external_key) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, \'manual\', ?)')
+      .run(
+        String(b.title).trim(),
+        b.doc_type || 'plan',
+        b.owner_name || '',
+        String(b.url).trim(),
+        b.notes || '',
+        b.is_current ? 1 : 0,
+        b.campaign_name || '',
+        b.channel_scope || '',
+        b.product_ids || '',
+        b.start_date || null,
+        b.end_date || null,
+        `mkt-manual-${Date.now()}`
+      );
     const doc = db.prepare('SELECT * FROM marketing_docs WHERE id = ?').get(info.lastInsertRowid);
     writeAudit(req, 'create', 'marketing_doc', String(doc.id), null, doc);
     res.status(201).json({ doc });
+  });
+
+  app.patch('/api/marketing-docs/:id', requireAuth, requireWrite, (req, res) => {
+    const id = Number(req.params.id);
+    const existing = db.prepare('SELECT * FROM marketing_docs WHERE id = ?').get(id);
+    if (!existing) return res.status(404).json({ error: 'Không tìm thấy tài liệu marketing.' });
+    const b = req.body || {};
+    if (b.is_current) {
+      const targetCamp = b.campaign_name !== undefined ? b.campaign_name : (existing.campaign_name || '');
+      db.prepare('UPDATE marketing_docs SET is_current = 0 WHERE COALESCE(campaign_name, \'\') = ?').run(targetCamp);
+    }
+    db.prepare(`
+      UPDATE marketing_docs SET
+        title = COALESCE(?, title),
+        owner_name = COALESCE(?, owner_name),
+        url = COALESCE(?, url),
+        notes = COALESCE(?, notes),
+        is_current = COALESCE(?, is_current),
+        campaign_name = COALESCE(?, campaign_name),
+        channel_scope = COALESCE(?, channel_scope),
+        product_ids = COALESCE(?, product_ids),
+        start_date = COALESCE(?, start_date),
+        end_date = COALESCE(?, end_date),
+        updated_at = datetime('now')
+      WHERE id = ?
+    `).run(
+      b.title ?? null,
+      b.owner_name ?? null,
+      b.url ?? null,
+      b.notes ?? null,
+      b.is_current !== undefined ? (b.is_current ? 1 : 0) : null,
+      b.campaign_name ?? null,
+      b.channel_scope ?? null,
+      b.product_ids ?? null,
+      b.start_date ?? null,
+      b.end_date ?? null,
+      id
+    );
+    const updated = db.prepare('SELECT * FROM marketing_docs WHERE id = ?').get(id);
+    writeAudit(req, 'update', 'marketing_doc', String(id), existing, updated);
+    res.json({ doc: updated });
   });
 
   // --- CSKH SCRIPTS & INSIGHTS ---
   app.get('/api/cskh/scripts', requireAuth, (req, res) => {
     const category = (req.query.category || '').toString().trim();
     const effectiveOnly = req.query.effectiveOnly === '1';
-    const q = (req.query.q || '').toString().trim().toLowerCase();
+    const pinnedOnly = req.query.pinnedOnly === '1';
+    const approvedOnly = req.query.approvedOnly === '1';
+    const includeArchived = req.query.includeArchived === '1';
+    const scriptKey = (req.query.scriptKey || '').toString().trim();
+    const q = (req.query.q || '').toString().trim();
     const page = Math.max(1, Number(req.query.page) || 1);
     const pageSize = Math.min(200, Math.max(1, Number(req.query.pageSize) || 24));
 
-    let rows = db.prepare('SELECT * FROM cskh_scripts ORDER BY is_effective DESC, id ASC').all();
+    let rows = db.prepare('SELECT * FROM cskh_scripts ORDER BY COALESCE(is_pinned, 0) DESC, is_effective DESC, id ASC').all();
     const categories = [...new Set(rows.map((r) => r.category).filter(Boolean))];
+    if (!includeArchived) rows = rows.filter((r) => (r.is_archived || 0) === 0);
     if (category) rows = rows.filter((r) => r.category === category);
     if (effectiveOnly) rows = rows.filter((r) => r.is_effective === 1);
-    if (q) {
-      rows = rows.filter(
-        (r) =>
-          (r.situation || '').toLowerCase().includes(q) ||
-          (r.customer_trigger || '').toLowerCase().includes(q) ||
-          (r.script_template || '').toLowerCase().includes(q) ||
-          (r.closing_tip || '').toLowerCase().includes(q)
+    if (pinnedOnly) rows = rows.filter((r) => r.is_pinned === 1);
+    if (approvedOnly) rows = rows.filter((r) => (r.is_approved ?? 1) === 1);
+
+    const keyQuery = scriptKey || (/^scr_/i.test(q) ? q : '');
+    let linkResolution = null;
+    if (keyQuery) {
+      const exactMatches = rows.filter(
+        (r) => String(r.external_key || '').toLowerCase() === keyQuery.toLowerCase() || String(r.id) === keyQuery
+      );
+      if (exactMatches.length > 0) {
+        rows = exactMatches;
+        linkResolution = { status: 'matched', key: keyQuery };
+      } else {
+        const archived = db.prepare('SELECT id, external_key, situation FROM cskh_scripts WHERE lower(external_key) = lower(?) AND is_archived = 1').get(keyQuery);
+        rows = [];
+        linkResolution = archived
+          ? { status: 'archived', key: keyQuery, archivedScript: archived }
+          : { status: 'unmatched', key: keyQuery };
+      }
+    } else if (q) {
+      const qNorm = normalizeText(q);
+      rows = rows.filter((r) =>
+        normalizeText(`${r.external_key} ${r.category} ${r.situation} ${r.customer_trigger} ${r.script_template} ${r.closing_tip}`).includes(qNorm)
       );
     }
+
     const total = rows.length;
     const totalPages = Math.max(1, Math.ceil(total / pageSize));
     const safePage = Math.min(page, totalPages);
     res.json({
       scripts: rows.slice((safePage - 1) * pageSize, safePage * pageSize),
       categories,
+      linkResolution,
       pagination: { page: safePage, pageSize, total, totalPages },
     });
+  });
+
+  app.get('/api/cskh/scripts/:idOrKey', requireAuth, (req, res) => {
+    const raw = String(req.params.idOrKey || '').trim();
+    const byId = /^\d+$/.test(raw) ? db.prepare('SELECT * FROM cskh_scripts WHERE id = ?').get(Number(raw)) : null;
+    const script = byId || db.prepare('SELECT * FROM cskh_scripts WHERE lower(external_key) = lower(?)').get(raw);
+    if (!script) {
+      return res.status(404).json({
+        error: 'Liên kết kịch bản chưa được ghép hoặc không tồn tại.',
+        missingKey: raw,
+      });
+    }
+    const relatedInsights = db
+      .prepare(
+        `SELECT i.id, i.external_key, i.category, i.topic, i.frequency
+         FROM cskh_insight_scripts cis
+         JOIN cskh_insights i ON i.id = cis.insight_id
+         WHERE cis.script_id = ?
+         LIMIT 6`
+      )
+      .all(script.id);
+    res.json({ script, relatedInsights });
   });
 
   app.patch('/api/cskh/scripts/:id', requireAuth, requireWrite, (req, res) => {
@@ -478,12 +686,19 @@ export function registerModuleRoutes(app, db, { requireAuth, requireAdmin, requi
     const existing = db.prepare('SELECT * FROM cskh_scripts WHERE id = ?').get(id);
     if (!existing) return res.status(404).json({ error: 'Không tìm thấy kịch bản.' });
     const b = req.body || {};
+    if (b.expectedVersion !== undefined && Number(b.expectedVersion) !== Number(existing.version || 1)) {
+      return res.status(409).json({ error: 'Kịch bản vừa được người khác cập nhật.', currentRecord: existing });
+    }
     db.prepare(`
       UPDATE cskh_scripts SET
         script_template = COALESCE(?, script_template),
         psychological_trigger = COALESCE(?, psychological_trigger),
         closing_tip = COALESCE(?, closing_tip),
         is_effective = COALESCE(?, is_effective),
+        is_pinned = COALESCE(?, is_pinned),
+        is_approved = COALESCE(?, is_approved),
+        is_archived = COALESCE(?, is_archived),
+        version = COALESCE(version, 1) + 1,
         updated_at = datetime('now')
       WHERE id = ?
     `).run(
@@ -491,6 +706,9 @@ export function registerModuleRoutes(app, db, { requireAuth, requireAdmin, requi
       b.psychological_trigger ?? null,
       b.closing_tip ?? null,
       b.is_effective !== undefined ? (b.is_effective ? 1 : 0) : null,
+      b.is_pinned !== undefined ? (b.is_pinned ? 1 : 0) : null,
+      b.is_approved !== undefined ? (b.is_approved ? 1 : 0) : null,
+      b.is_archived !== undefined ? (b.is_archived ? 1 : 0) : null,
       id
     );
     const updated = db.prepare('SELECT * FROM cskh_scripts WHERE id = ?').get(id);
@@ -501,24 +719,30 @@ export function registerModuleRoutes(app, db, { requireAuth, requireAdmin, requi
   app.get('/api/cskh/insights', requireAuth, (req, res) => {
     const category = (req.query.category || '').toString().trim();
     const frequency = (req.query.frequency || '').toString().trim();
+    const frequencyBucket = (req.query.frequencyBucket || '').toString().trim();
     const platform = (req.query.platform || '').toString().trim().toLowerCase();
     const q = (req.query.q || '').toString().trim().toLowerCase();
     const page = Math.max(1, Number(req.query.page) || 1);
     const pageSize = Math.min(200, Math.max(1, Number(req.query.pageSize) || 24));
 
-    let rows = db.prepare('SELECT * FROM cskh_insights ORDER BY id ASC').all();
+    let rows = db.prepare('SELECT * FROM cskh_insights ORDER BY id ASC').all().map((r) => ({
+      ...r,
+      frequency_bucket: normalizeFrequencyBucket(r.frequency),
+    }));
     const categories = [...new Set(rows.map((r) => r.category).filter(Boolean))];
     const frequencies = [...new Set(rows.map((r) => r.frequency).filter(Boolean))];
+    const frequencyBuckets = ['Rất cao', 'Cao', 'Trung bình', 'Thấp', 'Khác'].filter((b) =>
+      rows.some((r) => r.frequency_bucket === b)
+    );
 
     if (category) rows = rows.filter((r) => r.category === category);
     if (frequency) rows = rows.filter((r) => r.frequency === frequency);
+    if (frequencyBucket) rows = rows.filter((r) => r.frequency_bucket === frequencyBucket);
     if (platform) rows = rows.filter((r) => (r.platform || '').toLowerCase().includes(platform));
     if (q) {
-      rows = rows.filter(
-        (r) =>
-          (r.topic || '').toLowerCase().includes(q) ||
-          (r.pain_point || '').toLowerCase().includes(q) ||
-          (r.solution || '').toLowerCase().includes(q)
+      const qNorm = normalizeText(q);
+      rows = rows.filter((r) =>
+        normalizeText(`${r.topic} ${r.pain_point} ${r.solution} ${r.external_key}`).includes(qNorm)
       );
     }
 
@@ -528,7 +752,7 @@ export function registerModuleRoutes(app, db, { requireAuth, requireAdmin, requi
     const paged = rows.slice((safePage - 1) * pageSize, safePage * pageSize);
 
     const scriptLookup = db.prepare(`
-      SELECT s.id, s.external_key, s.category, s.situation
+      SELECT s.id, s.external_key, s.category, s.situation, s.is_archived
       FROM cskh_insight_scripts cis
       JOIN cskh_scripts s ON s.id = cis.script_id
       WHERE cis.insight_id = ?
@@ -543,8 +767,23 @@ export function registerModuleRoutes(app, db, { requireAuth, requireAdmin, requi
       insights: enriched,
       categories,
       frequencies,
+      frequencyBuckets,
       pagination: { page: safePage, pageSize, total, totalPages },
     });
+  });
+
+  app.post('/api/cskh/insights/:id/link-script', requireAuth, requireWrite, (req, res) => {
+    const insightId = Number(req.params.id);
+    const insight = db.prepare('SELECT id FROM cskh_insights WHERE id = ?').get(insightId);
+    if (!insight) return res.status(404).json({ error: 'Không tìm thấy insight.' });
+    const rawKey = String(req.body?.scriptIdOrKey || '').trim();
+    const script = /^\d+$/.test(rawKey)
+      ? db.prepare('SELECT id, external_key, situation FROM cskh_scripts WHERE id = ?').get(Number(rawKey))
+      : db.prepare('SELECT id, external_key, situation FROM cskh_scripts WHERE lower(external_key) = lower(?)').get(rawKey);
+    if (!script) return res.status(404).json({ error: 'Không tìm thấy kịch bản để ghép liên kết.' });
+    db.prepare('INSERT OR IGNORE INTO cskh_insight_scripts (insight_id, script_id) VALUES (?, ?)').run(insightId, script.id);
+    writeAudit(req, 'link', 'cskh_insight_script', `${insightId}:${script.id}`, null, { insightId, scriptId: script.id });
+    res.json({ ok: true, script });
   });
 
   // --- BRAND, CONTENT, PROJECTS ---
@@ -557,13 +796,25 @@ export function registerModuleRoutes(app, db, { requireAuth, requireAdmin, requi
     const b = req.body || {};
     const existing = db.prepare('SELECT * FROM brand_items WHERE section_key = ?').get(key);
     db.prepare(`
-      INSERT INTO brand_items (section_key, title, content, source, external_key, updated_at)
-      VALUES (?, ?, ?, 'manual', ?, datetime('now'))
+      INSERT INTO brand_items (section_key, title, content, approved_by, effective_date, usage_places, source, external_key, updated_at)
+      VALUES (?, ?, ?, ?, ?, ?, 'manual', ?, datetime('now'))
       ON CONFLICT(section_key) DO UPDATE SET
         title = excluded.title,
         content = excluded.content,
+        approved_by = excluded.approved_by,
+        effective_date = excluded.effective_date,
+        usage_places = excluded.usage_places,
+        version = COALESCE(brand_items.version, 1) + 1,
         updated_at = datetime('now')
-    `).run(key, b.title || key, b.content || '', `brand-${key}`);
+    `).run(
+      key,
+      b.title || key,
+      b.content || '',
+      b.approved_by || req.user?.name || 'Chủ shop QNS',
+      b.effective_date || getTodayVN(),
+      b.usage_places || '',
+      `brand-${key}`
+    );
     const updated = db.prepare('SELECT * FROM brand_items WHERE section_key = ?').get(key);
     writeAudit(req, 'update', 'brand_item', key, existing, updated);
     res.json({ item: updated });
@@ -678,11 +929,20 @@ export function registerModuleRoutes(app, db, { requireAuth, requireAdmin, requi
     const id = Number(req.params.id);
     const proj = db.prepare('SELECT * FROM projects WHERE id = ?').get(id);
     if (!proj) return res.status(404).json({ error: 'Không tìm thấy dự án.' });
+    const requestId = req.body?.requestId ? String(req.body.requestId).trim() : '';
+    if (requestId) {
+      const existingTask = db.prepare('SELECT * FROM tasks WHERE request_id = ?').get(requestId);
+      if (existingTask) {
+        return res.status(200).json({ task: existingTask, deduplicated: true });
+      }
+    }
     const title = (req.body?.title || proj.next_steps || `Việc tiếp theo: ${proj.name}`).trim();
     const info = db
-      .prepare('INSERT INTO tasks (title, description, status, priority, group_name, entity_type, entity_id, source) VALUES (?, ?, \'todo\', \'high\', \'website\', \'project\', ?, \'manual\')')
-      .run(title, `Từ dự án: ${proj.name}`, String(proj.id));
-    res.status(201).json({ task: db.prepare('SELECT * FROM tasks WHERE id = ?').get(info.lastInsertRowid) });
+      .prepare('INSERT INTO tasks (title, description, status, priority, group_name, entity_type, entity_id, request_id, source) VALUES (?, ?, \'todo\', \'high\', \'website\', \'project\', ?, ?, \'manual\')')
+      .run(title, `Từ dự án: ${proj.name}`, String(proj.id), requestId || null);
+    const created = db.prepare('SELECT * FROM tasks WHERE id = ?').get(info.lastInsertRowid);
+    writeAudit(req, 'create', 'task', String(created.id), null, created);
+    res.status(201).json({ task: created });
   });
 
   // --- TASKS (CHECKLIST) ---
@@ -690,14 +950,16 @@ export function registerModuleRoutes(app, db, { requireAuth, requireAdmin, requi
     const status = (req.query.status || '').toString().trim();
     const priority = (req.query.priority || '').toString().trim();
     const groupName = (req.query.groupName || '').toString().trim();
+    const projectId = (req.query.projectId || '').toString().trim();
     const overdue = req.query.overdue === '1';
     const q = (req.query.q || '').toString().trim().toLowerCase();
 
     let rows = db.prepare("SELECT * FROM tasks ORDER BY CASE priority WHEN 'high' THEN 1 WHEN 'medium' THEN 2 ELSE 3 END, id DESC").all();
-    const today = new Date().toISOString().slice(0, 10);
+    const today = getTodayVN();
     if (status) rows = rows.filter((r) => r.status === status);
     if (priority) rows = rows.filter((r) => r.priority === priority);
     if (groupName) rows = rows.filter((r) => r.group_name === groupName);
+    if (projectId) rows = rows.filter((r) => r.entity_type === 'project' && String(r.entity_id) === projectId);
     if (overdue) rows = rows.filter((r) => r.status !== 'done' && r.due_date && r.due_date < today);
     if (q) rows = rows.filter((r) => (r.title || '').toLowerCase().includes(q) || (r.description || '').toLowerCase().includes(q));
     res.json({ tasks: rows });
@@ -706,8 +968,13 @@ export function registerModuleRoutes(app, db, { requireAuth, requireAdmin, requi
   app.post('/api/tasks', requireAuth, requireWrite, (req, res) => {
     const b = req.body || {};
     if (!b.title) return res.status(400).json({ error: 'Thiếu tiêu đề công việc.' });
+    const requestId = b.requestId ? String(b.requestId).trim() : '';
+    if (requestId) {
+      const dup = db.prepare('SELECT * FROM tasks WHERE request_id = ?').get(requestId);
+      if (dup) return res.status(200).json({ task: dup, deduplicated: true });
+    }
     const info = db
-      .prepare('INSERT INTO tasks (title, description, status, priority, group_name, due_date, entity_type, entity_id, source) VALUES (?, ?, ?, ?, ?, ?, ?, ?, \'manual\')')
+      .prepare('INSERT INTO tasks (title, description, status, priority, group_name, due_date, assignee_name, entity_type, entity_id, request_id, source) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, \'manual\')')
       .run(
         String(b.title).trim(),
         b.description || '',
@@ -715,8 +982,10 @@ export function registerModuleRoutes(app, db, { requireAuth, requireAdmin, requi
         b.priority || 'medium',
         b.group_name || 'setup',
         b.due_date || null,
+        b.assignee_name || '',
         b.entity_type || '',
-        b.entity_id || ''
+        b.entity_id || '',
+        requestId || null
       );
     const created = db.prepare('SELECT * FROM tasks WHERE id = ?').get(info.lastInsertRowid);
     writeAudit(req, 'create', 'task', String(created.id), null, created);
@@ -728,6 +997,12 @@ export function registerModuleRoutes(app, db, { requireAuth, requireAdmin, requi
     const existing = db.prepare('SELECT * FROM tasks WHERE id = ?').get(id);
     if (!existing) return res.status(404).json({ error: 'Không tìm thấy công việc.' });
     const b = req.body || {};
+    if (b.expectedVersion !== undefined && Number(b.expectedVersion) !== Number(existing.version || 1)) {
+      return res.status(409).json({
+        error: 'Công việc vừa được người khác cập nhật. Vui lòng xem bản mới nhất trước khi lưu.',
+        currentRecord: existing,
+      });
+    }
     db.prepare(`
       UPDATE tasks SET
         title = COALESCE(?, title),
@@ -736,8 +1011,10 @@ export function registerModuleRoutes(app, db, { requireAuth, requireAdmin, requi
         priority = COALESCE(?, priority),
         group_name = COALESCE(?, group_name),
         due_date = COALESCE(?, due_date),
+        assignee_name = COALESCE(?, assignee_name),
         entity_type = COALESCE(?, entity_type),
         entity_id = COALESCE(?, entity_id),
+        version = COALESCE(version, 1) + 1,
         updated_at = datetime('now')
       WHERE id = ?
     `).run(
@@ -747,6 +1024,7 @@ export function registerModuleRoutes(app, db, { requireAuth, requireAdmin, requi
       b.priority ?? null,
       b.group_name ?? null,
       b.due_date ?? null,
+      b.assignee_name ?? null,
       b.entity_type ?? null,
       b.entity_id ?? null,
       id

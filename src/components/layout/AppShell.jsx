@@ -1,18 +1,26 @@
-import React, { useState, useEffect, useCallback } from 'react';
-import { Outlet } from 'react-router-dom';
+import React, { useState, useEffect, useCallback, useRef } from 'react';
+import { Outlet, useLocation } from 'react-router-dom';
 import Sidebar from './Sidebar';
 import TopBar from './TopBar';
 import GlobalSearchModal from './GlobalSearchModal';
 import { apiFetch } from '../../api';
+import { findNavByPath } from '../../lib/navigation';
 
 export default function AppShell({ user, onLogout }) {
+  const location = useLocation();
   const [collapsed, setCollapsed] = useState(false);
   const [mobileOpen, setMobileOpen] = useState(false);
   const [searchOpen, setSearchOpen] = useState(false);
   const [syncBrief, setSyncBrief] = useState(null);
-  const [syncing, setSyncing] = useState(false);
   const [toast, setToast] = useState('');
   const [refreshTick, setRefreshTick] = useState(0);
+  const menuButtonRef = useRef(null);
+
+  // Set page title without exposing customer PII in browser tab
+  useEffect(() => {
+    const { item } = findNavByPath(location.pathname, location.search);
+    document.title = item?.label ? `${item.label} · QuanNguyenS (QNS)` : 'QuanNguyenS (QNS) — Quản trị nội bộ';
+  }, [location.pathname, location.search]);
 
   const loadSyncBrief = useCallback(async () => {
     try {
@@ -43,7 +51,6 @@ export default function AppShell({ user, onLogout }) {
     setRefreshTick((t) => t + 1);
   }, []);
 
-  // Auto-refresh via Server-Sent Events when sync or webhook updates data
   useEffect(() => {
     const es = new EventSource('/api/sync/events', { withCredentials: true });
     es.addEventListener('data_updated', () => {
@@ -54,31 +61,19 @@ export default function AppShell({ user, onLogout }) {
     return () => es.close();
   }, [triggerRefresh]);
 
-  async function handleSyncNow() {
-    if (user?.role !== 'admin') return;
-    setSyncing(true);
-    try {
-      await apiFetch('/api/sync/sheets', { method: 'POST', body: JSON.stringify({}) });
-      await apiFetch('/api/sync/website', { method: 'POST' });
-      triggerRefresh();
-      setToast('Đã đồng bộ dữ liệu mới nhất.');
-      setTimeout(() => setToast(''), 3000);
-    } catch (err) {
-      setToast(`Đồng bộ thất bại: ${err.message}`);
-      setTimeout(() => setToast(''), 4000);
-    } finally {
-      setSyncing(false);
-    }
+  function handleCloseMobile() {
+    setMobileOpen(false);
+    setTimeout(() => menuButtonRef.current?.focus(), 20);
   }
 
   return (
-    <div className="min-h-screen bg-[#0b0d11] text-slate-100 flex">
+    <div className="min-h-screen bg-[#0b0d11] text-slate-100 flex overflow-x-hidden">
       <Sidebar
         user={user}
         collapsed={collapsed}
         onToggleCollapse={() => setCollapsed((v) => !v)}
         mobileOpen={mobileOpen}
-        onCloseMobile={() => setMobileOpen(false)}
+        onCloseMobile={handleCloseMobile}
         onLogout={onLogout}
       />
 
@@ -86,10 +81,9 @@ export default function AppShell({ user, onLogout }) {
         <TopBar
           user={user}
           syncBrief={syncBrief}
-          syncing={syncing}
-          onSyncNow={handleSyncNow}
           onOpenMobileMenu={() => setMobileOpen(true)}
           onOpenSearch={() => setSearchOpen(true)}
+          menuButtonRef={menuButtonRef}
         />
 
         {toast && (
@@ -98,7 +92,7 @@ export default function AppShell({ user, onLogout }) {
           </div>
         )}
 
-        <main className="flex-1 p-4 sm:p-6 max-w-7xl w-full mx-auto">
+        <main className="flex-1 min-w-0 p-4 sm:p-6 max-w-7xl w-full mx-auto">
           <Outlet context={{ user, refreshTick, triggerRefresh, syncBrief }} />
         </main>
       </div>

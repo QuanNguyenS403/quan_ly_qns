@@ -24,6 +24,26 @@ import {
   verifySheetAccessWithServiceAccount,
 } from './googleSheetsAuth.js';
 import { registerModuleRoutes } from './routesModules.js';
+import {
+  computeDashboardSummary,
+  isCancelledOrder,
+  isVerifyTransferOrder,
+  isCodUnsettledOrder,
+  isMissingTrackingOrder,
+  classifySkuState,
+  classifyProductStockState,
+} from './metrics.js';
+import { nowVNISO } from './time.js';
+
+function normalizeVNText(str = '') {
+  return String(str || '')
+    .normalize('NFD')
+    .replace(/[\u0300-\u036f]/g, '')
+    .replace(/[đĐ]/g, 'd')
+    .toLowerCase()
+    .replace(/\s+/g, ' ')
+    .trim();
+}
 
 const SESSION_COOKIE = 'qns_session';
 const SESSION_TTL_DAYS = 7;
@@ -107,18 +127,18 @@ export function createApp(db) {
     const tokenHash = hashToken(rawToken);
     const row = db
       .prepare(
-        `SELECT u.id, u.email, u.name, u.role, s.expires_at
+        `SELECT u.id, u.email, u.name, u.role, u.job_role, u.is_active, s.expires_at
          FROM sessions s
          JOIN users u ON u.id = s.user_id
          WHERE s.token_hash = ?`
       )
       .get(tokenHash);
-    if (!row) return null;
+    if (!row || row.is_active === 0) return null;
     if (new Date(row.expires_at).getTime() <= Date.now()) {
       db.prepare('DELETE FROM sessions WHERE token_hash = ?').run(tokenHash);
       return null;
     }
-    return { id: row.id, email: row.email, name: row.name, role: row.role };
+    return { id: row.id, email: row.email, name: row.name, role: row.role, job_role: row.job_role || '' };
   }
 
   function requireAuth(req, res, next) {
@@ -256,29 +276,47 @@ export function createApp(db) {
   // --- USERS (Admin) ---
   app.get('/api/users', requireAuth, requireAdmin, (req, res) => {
     const users = db
-      .prepare('SELECT id, email, name, role, is_active, created_at, last_login_at FROM users ORDER BY id ASC')
+      .prepare('SELECT id, email, name, role, job_role, is_active, created_at, last_login_at FROM users ORDER BY id ASC')
       .all();
     res.json({ users });
   });
 
   app.post('/api/users', requireAuth, requireAdmin, (req, res) => {
-    const { email, name, role, password } = req.body || {};
+    const { email, name, role, job_role, password } = req.body || {};
     if (!email || !name || !password || String(password).length < 10) {
       return res.status(400).json({ error: 'Thiếu thông tin hoặc mật khẩu nhỏ hơn 10 ký tự.' });
     }
     const normalizedEmail = String(email).trim().toLowerCase();
     const safeRole = ['admin', 'staff', 'viewer'].includes(role) ? role : 'staff';
+    const safeJobRole = String(job_role || '').trim();
     try {
       const info = db
-        .prepare('INSERT INTO users (email, name, role, password_hash) VALUES (?, ?, ?, ?)')
-        .run(normalizedEmail, String(name).trim(), safeRole, hashPassword(String(password)));
-      writeAudit(req, 'create', 'user', String(info.lastInsertRowid), null, { email: normalizedEmail, role: safeRole });
+        .prepare('INSERT INTO users (email, name, role, job_role, password_hash) VALUES (?, ?, ?, ?, ?)')
+        .run(normalizedEmail, String(name).trim(), safeRole, safeJobRole, hashPassword(String(password)));
+      writeAudit(req, 'create', 'user', String(info.lastInsertRowid), null, { email: normalizedEmail, role: safeRole, job_role: safeJobRole });
       res.status(201).json({
-        user: { id: info.lastInsertRowid, email: normalizedEmail, name: String(name).trim(), role: safeRole },
+        user: { id: info.lastInsertRowid, email: normalizedEmail, name: String(name).trim(), role: safeRole, job_role: safeJobRole },
       });
     } catch (e) {
       res.status(409).json({ error: 'Email tài khoản đã tồn tại.' });
     }
+  });
+
+  app.patch('/api/users/:id', requireAuth, requireAdmin, (req, res) => {
+    const targetId = Number(req.params.id);
+    const existing = db.prepare('SELECT id, email, name, role, job_role, is_active FROM users WHERE id = ?').get(targetId);
+    if (!existing) return res.status(404).json({ error: 'Không tìm thấy tài khoản.' });
+    const b = req.body || {};
+    const nextRole = b.role && ['admin', 'staff', 'viewer'].includes(b.role) ? b.role : existing.role;
+    const nextJobRole = b.job_role !== undefined ? String(b.job_role || '').trim() : existing.job_role;
+    const nextActive = b.is_active !== undefined ? (b.is_active ? 1 : 0) : existing.is_active;
+    db.prepare('UPDATE users SET role = ?, job_role = ?, is_active = ? WHERE id = ?').run(nextRole, nextJobRole, nextActive, targetId);
+    if (!nextActive) {
+      db.prepare('DELETE FROM sessions WHERE user_id = ?').run(targetId);
+    }
+    const updated = db.prepare('SELECT id, email, name, role, job_role, is_active, created_at, last_login_at FROM users WHERE id = ?').get(targetId);
+    writeAudit(req, 'update', 'user', String(targetId), existing, updated);
+    res.json({ user: updated });
   });
 
   app.delete('/api/users/:id', requireAuth, requireAdmin, (req, res) => {
@@ -366,153 +404,23 @@ export function createApp(db) {
     }
   });
 
-  // --- DASHBOARD SUMMARY ---
+  // --- DASHBOARD SUMMARY & UNIFIED QUEUES ---
   app.get('/api/dashboard/summary', requireAuth, (req, res) => {
     const period = (req.query.period || 'all').toString();
-    let from = (req.query.from || '').toString().trim();
+    const from = (req.query.from || '').toString().trim();
     const to = (req.query.to || '').toString().trim();
+    const summary = computeDashboardSummary(db, { period, from, to });
+    res.json(summary);
+  });
 
-    if (!from && period !== 'all') {
-      const now = new Date();
-      if (period === 'today') {
-        from = now.toISOString().slice(0, 10);
-      } else if (period === '7d') {
-        now.setDate(now.getDate() - 6);
-        from = now.toISOString().slice(0, 10);
-      } else if (period === '30d') {
-        now.setDate(now.getDate() - 29);
-        from = now.toISOString().slice(0, 10);
-      }
+  app.get('/api/queues/:metric', requireAuth, (req, res) => {
+    const metric = String(req.params.metric || '').trim();
+    const summary = computeDashboardSummary(db, { period: 'all' });
+    const contract = summary.openQueues?.[metric];
+    if (!contract) {
+      return res.status(404).json({ error: `Không hỗ trợ hàng đợi ${metric}` });
     }
-
-    let orders = db.prepare('SELECT * FROM orders ORDER BY order_date DESC, order_time DESC').all();
-    if (from) orders = orders.filter((o) => (o.order_date || '') >= from);
-    if (to) orders = orders.filter((o) => (o.order_date || '') <= to);
-
-    const products = db.prepare('SELECT * FROM products').all();
-    const customersCount = db.prepare('SELECT COUNT(*) AS cnt FROM customers').get().cnt;
-    const tasksPending = db.prepare("SELECT COUNT(*) AS cnt FROM tasks WHERE status IN ('todo', 'in_progress')").get().cnt;
-    const overdueTasksCount = db
-      .prepare("SELECT COUNT(*) AS cnt FROM tasks WHERE status != 'done' AND due_date IS NOT NULL AND due_date < date('now')")
-      .get().cnt;
-    const notesTotal = db.prepare('SELECT COUNT(*) AS cnt FROM notes').get().cnt;
-    const sources = db.prepare('SELECT name, last_synced_at, last_status, last_message, row_count FROM sheet_sources ORDER BY id ASC').all();
-    const threshold = Number(db.prepare("SELECT value FROM app_settings WHERE key = 'low_stock_threshold'").get()?.value || 5);
-    const lowStockVariantsCount = db.prepare('SELECT COUNT(*) AS cnt FROM product_variants WHERE stock < ?').get(threshold).cnt;
-
-    let paidRevenue = 0;
-    let expectedRevenue = 0;
-    let confirmedRevenue = 0;
-    let cancelledCount = 0;
-    let pendingPaymentCount = 0;
-    let missingTrackingCount = 0;
-    const statusMap = {};
-    const dateMap = {};
-    const provinceMap = {};
-
-    for (const o of orders) {
-      const amt = Number(o.total_amount) || 0;
-      const st = o.order_status || 'UNKNOWN';
-      statusMap[st] = (statusMap[st] || 0) + 1;
-
-      if (st === 'CANCELLED') {
-        cancelledCount += 1;
-      } else {
-        if (o.payment_status === 'PAID') {
-          paidRevenue += amt;
-        } else {
-          expectedRevenue += amt;
-        }
-        if (st === 'CONFIRMED' || st === 'COMPLETED' || st === 'DELIVERED') {
-          confirmedRevenue += amt;
-        }
-        if (!(o.tracking_code || '').trim()) {
-          missingTrackingCount += 1;
-        }
-      }
-
-      if (o.payment_status === 'AWAITING_PAYMENT' || o.payment_status === 'UNPAID') {
-        if (st !== 'CANCELLED') pendingPaymentCount += 1;
-      }
-
-      const d = o.order_date || 'N/A';
-      if (!dateMap[d]) dateMap[d] = { date: d, revenue: 0, expected: 0, orders: 0 };
-      if (st !== 'CANCELLED') {
-        if (o.payment_status === 'PAID') dateMap[d].revenue += amt;
-        else dateMap[d].expected += amt;
-      }
-      dateMap[d].orders += 1;
-
-      const prov = o.province || 'Khác';
-      provinceMap[prov] = (provinceMap[prov] || 0) + 1;
-    }
-
-    const totalStock = products.reduce((sum, p) => sum + (Number(p.total_stock) || 0), 0);
-    const inventoryValue = products.reduce((sum, p) => sum + (Number(p.total_stock) || 0) * (Number(p.price) || 0), 0);
-    const activeOrdersCount = orders.length - cancelledCount;
-    const avgOrderValue = activeOrdersCount > 0 ? Math.round((paidRevenue + expectedRevenue) / activeOrdersCount) : 0;
-
-    // Gross profit from sold order_items matched with product_costs
-    const gpRow = db
-      .prepare(
-        `SELECT COALESCE(SUM(
-           CASE WHEN pm.unit_cost > 0 THEN (oi.line_total - (pm.unit_cost * oi.quantity)) ELSE 0 END
-         ), 0) AS est_gross_profit
-         FROM order_items oi
-         JOIN orders o ON o.order_code = oi.order_code
-         LEFT JOIN v_product_metrics pm ON pm.product_id = oi.product_id
-         WHERE COALESCE(o.order_status, '') != 'CANCELLED'`
-      )
-      .get();
-
-    const topProducts = db
-      .prepare(
-        `SELECT oi.product_name, SUM(oi.quantity) AS total_qty, SUM(oi.line_total) AS total_sales
-         FROM order_items oi
-         LEFT JOIN orders o ON o.order_code = oi.order_code
-         WHERE COALESCE(o.order_status, '') != 'CANCELLED'
-         GROUP BY oi.product_name
-         ORDER BY total_sales DESC
-         LIMIT 6`
-      )
-      .all();
-
-    const syncErrors = sources.filter((s) => s.last_status !== 'success');
-
-    res.json({
-      kpis: {
-        totalRevenue: paidRevenue,
-        paidRevenue,
-        expectedRevenue,
-        confirmedRevenue,
-        grossProfit: gpRow?.est_gross_profit || 0,
-        avgOrderValue,
-        totalOrders: orders.length,
-        activeOrders: activeOrdersCount,
-        cancelledCount,
-        pendingPaymentCount,
-        missingTrackingCount,
-        lowStockVariantsCount,
-        lowStockThreshold: threshold,
-        overdueTasksCount,
-        syncErrorCount: syncErrors.length,
-        totalProducts: products.length,
-        totalStock,
-        inventoryValue,
-        customersCount,
-        notesPending: tasksPending,
-        notesTotal: notesTotal + tasksPending,
-      },
-      revenueByDate: Object.values(dateMap).sort((a, b) => a.date.localeCompare(b.date)),
-      orderStatusBreakdown: Object.entries(statusMap).map(([status, count]) => ({ status, count })),
-      provinceBreakdown: Object.entries(provinceMap)
-        .map(([province, count]) => ({ province, count }))
-        .sort((a, b) => b.count - a.count)
-        .slice(0, 6),
-      topProducts,
-      recentOrders: orders.slice(0, 6),
-      sheetSources: sources,
-    });
+    res.json(contract);
   });
 
   // --- META & GLOBAL SEARCH ---
@@ -532,93 +440,132 @@ export function createApp(db) {
   });
 
   app.get('/api/search', requireAuth, (req, res) => {
-    const q = (req.query.q || '').toString().trim().toLowerCase();
-    if (!q) {
-      return res.json({ orders: [], customers: [], products: [], creators: [] });
+    const rawQ = (req.query.q || '').toString().trim();
+    if (!rawQ) {
+      return res.json({
+        orders: [],
+        customers: [],
+        products: [],
+        variants: [],
+        creators: [],
+        scripts: [],
+        policies: [],
+        vouchers: [],
+        projects: [],
+        notes: [],
+        screens: [],
+      });
     }
-    const like = `%${q}%`;
+    const qNorm = normalizeVNText(rawQ);
+    const tokens = qNorm.split(' ').filter(Boolean);
+    const matchesAllTokens = (...fields) => {
+      const hay = normalizeVNText(fields.filter(Boolean).join(' '));
+      return tokens.every((t) => hay.includes(t));
+    };
+    const isViewer = req.user?.role === 'viewer';
+    const isAdmin = req.user?.role === 'admin';
+
     const orders = db
-      .prepare(
-        `SELECT order_code, customer_name, phone, products_summary, total_amount, order_status, order_date
-         FROM orders
-         WHERE lower(COALESCE(order_code,'')) LIKE ?
-            OR lower(COALESCE(customer_name,'')) LIKE ?
-            OR lower(COALESCE(phone,'')) LIKE ?
-            OR lower(COALESCE(products_summary,'')) LIKE ?
-         ORDER BY order_date DESC, order_time DESC
-         LIMIT 6`
-      )
-      .all(like, like, like, like);
+      .prepare('SELECT order_code, customer_name, phone, products_summary, total_amount, order_status, payment_status, order_date FROM orders ORDER BY order_date DESC, order_time DESC')
+      .all()
+      .filter((o) => matchesAllTokens(o.order_code, o.customer_name, o.phone, o.products_summary))
+      .slice(0, 6)
+      .map((o) => (isViewer ? { ...o, phone: o.phone ? `${o.phone.slice(0, 3)}****${o.phone.slice(-3)}` : '' } : o));
 
     const customers = db
-      .prepare(
-        `SELECT id, name, phone, email, province, total_orders, total_spent
-         FROM customers
-         WHERE lower(COALESCE(name,'')) LIKE ?
-            OR lower(COALESCE(phone,'')) LIKE ?
-            OR lower(COALESCE(email,'')) LIKE ?
-         ORDER BY total_spent DESC
-         LIMIT 6`
-      )
-      .all(like, like, like);
+      .prepare('SELECT id, name, phone, email, province, total_orders, total_spent FROM customers ORDER BY total_spent DESC')
+      .all()
+      .filter((c) => matchesAllTokens(c.name, c.phone, c.email, c.province))
+      .slice(0, 6)
+      .map((c) =>
+        isViewer
+          ? { ...c, phone: c.phone ? `${c.phone.slice(0, 3)}****${c.phone.slice(-3)}` : '', email: '' }
+          : c
+      );
 
     const products = db
+      .prepare('SELECT id, slug, name, collection, price, total_stock, stock_verified, fabric FROM products ORDER BY price DESC')
+      .all()
+      .filter((p) => matchesAllTokens(p.name, p.id, p.slug, p.collection, p.fabric))
+      .slice(0, 6);
+
+    const variants = db
       .prepare(
-        `SELECT id, slug, name, collection, price, total_stock, fabric
-         FROM products
-         WHERE lower(COALESCE(name,'')) LIKE ?
-            OR lower(COALESCE(id,'')) LIKE ?
-            OR lower(COALESCE(collection,'')) LIKE ?
-            OR lower(COALESCE(fabric,'')) LIKE ?
-         ORDER BY price DESC
-         LIMIT 6`
+        `SELECT pv.id, pv.product_id, pv.color, pv.size, pv.stock, pv.reserved_stock, pv.stock_verified, p.name AS product_name, p.price, p.collection
+         FROM product_variants pv
+         JOIN products p ON p.id = pv.product_id`
       )
-      .all(like, like, like, like);
+      .all()
+      .filter((v) => matchesAllTokens(v.product_name, v.product_id, v.color, v.size, `${v.product_name} ${v.color} ${v.size}`))
+      .slice(0, 6);
 
-    // Search creators (temporary fallback to dynamic_sheet_tabs until Stage 2 normalized creators table)
-    const creators = [];
-    const hasCreatorsTable = db
-      .prepare("SELECT name FROM sqlite_master WHERE type='table' AND name='creators'")
-      .get();
-    if (hasCreatorsTable) {
-      const cRows = db
-        .prepare(
-          `SELECT id, creator_type, name, tiktok_id, niche
-           FROM creators
-           WHERE lower(COALESCE(name,'')) LIKE ?
-              OR lower(COALESCE(tiktok_id,'')) LIKE ?
-              OR lower(COALESCE(niche,'')) LIKE ?
-           LIMIT 6`
-        )
-        .all(like, like, like);
-      creators.push(...cRows);
-    } else {
-      const master = extractMasterSheetData(db);
-      for (const k of master.kols || []) {
-        const name = k['Tên Trong Danh Sách'] || '';
-        const niche = k['Lĩnh Vực / Nội Dung'] || '';
-        if (name.toLowerCase().includes(q) || niche.toLowerCase().includes(q)) {
-          creators.push({ creator_type: 'KOL', name, tiktok_id: k['Tiktok'] || '', niche });
-          if (creators.length >= 6) break;
-        }
-      }
-      if (creators.length < 6) {
-        for (const k of master.kocs || []) {
-          const name = k['Tên kênh'] || '';
-          const tid = k['TikTok ID'] || '';
-          const niche = k['Ngành hàng / Sản phẩm chính'] || '';
-          if (name.toLowerCase().includes(q) || tid.toLowerCase().includes(q) || niche.toLowerCase().includes(q)) {
-            creators.push({ creator_type: 'KOC', name, tiktok_id: tid, niche });
-            if (creators.length >= 6) break;
-          }
-        }
-      }
-    }
+    const creators = db
+      .prepare('SELECT id, creator_type, name, tiktok_id, niche FROM creators ORDER BY sort_order ASC, id ASC')
+      .all()
+      .filter((c) => matchesAllTokens(c.name, c.tiktok_id, c.niche, c.creator_type))
+      .slice(0, 6);
 
-    res.json({ orders, customers, products, creators });
+    const scripts = db
+      .prepare('SELECT id, external_key, category, situation, customer_trigger, script_template, is_effective FROM cskh_scripts WHERE COALESCE(is_archived, 0) = 0')
+      .all()
+      .filter((s) => matchesAllTokens(s.external_key, s.category, s.situation, s.customer_trigger, s.script_template))
+      .slice(0, 6);
+
+    const policies = db
+      .prepare('SELECT id, slug, category, title, content, effective_date FROM policies WHERE is_active = 1')
+      .all()
+      .filter((p) => matchesAllTokens(p.slug, p.title, p.content, p.category))
+      .slice(0, 4);
+
+    const vouchers = db
+      .prepare('SELECT code, description, conditions, is_active FROM vouchers')
+      .all()
+      .filter((v) => matchesAllTokens(v.code, v.description, v.conditions))
+      .slice(0, 4);
+
+    const projects = db
+      .prepare('SELECT id, slug, name, category, status, next_steps FROM projects')
+      .all()
+      .filter((p) => matchesAllTokens(p.name, p.category, p.summary, p.next_steps))
+      .slice(0, 4);
+
+    const notes = db
+      .prepare('SELECT id, title, category, content FROM notes')
+      .all()
+      .filter((n) => matchesAllTokens(n.title, n.category, n.content))
+      .slice(0, 4);
+
+    const allScreens = [
+      { id: 'overview', label: 'Hôm nay & Tổng quan', path: '/tong-quan', keywords: 'hom nay tong quan bao cao viec can xu ly' },
+      { id: 'orders', label: 'Đơn hàng', path: '/don-hang', keywords: 'don hang cho thanh toan van don cod vietqr' },
+      { id: 'customers', label: 'Khách hàng', path: '/khach-hang', keywords: 'khach hang crm chi tieu' },
+      { id: 'vouchers', label: 'Voucher và chính sách', path: '/voucher-chinh-sach', keywords: 'voucher ma giam gia chinh sach doi size ship' },
+      { id: 'products', label: 'Danh mục sản phẩm', path: '/san-pham', keywords: 'san pham pyjama danh muc gia' },
+      { id: 'inventory', label: 'Tồn theo SKU', path: '/san-pham?view=inventory', keywords: 'ton kho sku size mau kiem ke' },
+      { id: 'costs', label: 'Giá vốn và chi phí', path: '/gia-von-chi-phi', keywords: 'gia von chi phi ke toan loi nhuan' },
+      { id: 'scripts', label: 'Kịch bản chốt đơn', path: '/kich-ban-chot-don', keywords: 'kich ban tu van chot don che dat' },
+      { id: 'insights', label: 'Nhu cầu khách hàng (Insight)', path: '/insight-khach-hang', keywords: 'insight nhu cau noi dau khach hang' },
+      { id: 'creators', label: 'Creator (KOL / KOC / Video)', path: '/creator', keywords: 'creator kol koc video tra job nhan mau' },
+      { id: 'lookbook', label: 'Lookbook và studio', path: '/lookbook-studio', keywords: 'lookbook studio homestay chup anh' },
+      { id: 'campaigns', label: 'Chiến dịch marketing', path: '/ke-hoach-marketing', keywords: 'chien dich ke hoach marketing' },
+      { id: 'content', label: 'Nội dung và kênh', path: '/noi-dung-kenh', keywords: 'noi dung kenh fanpage instagram tiktok' },
+      { id: 'brand', label: 'Thương hiệu', path: '/thuong-hieu', keywords: 'thuong hieu slogan dinh vi chat lieu' },
+      { id: 'tasks', label: 'Checklist & Ghi chú', path: '/checklist-ghi-chu', keywords: 'cong viec checklist ghi chu qua han' },
+      { id: 'projects', label: 'Dự án', path: '/website-du-an', keywords: 'du an website chatbot shopify' },
+      ...(isAdmin
+        ? [
+            { id: 'sync', label: 'Quản trị đồng bộ & nguồn', path: '/he-thong/nguon-dong-bo', keywords: 'dong bo google sheet sitemap loi' },
+            { id: 'api', label: 'Tích hợp & khoá API', path: '/he-thong/api-khoa', keywords: 'api webhook khoa tich hop' },
+            { id: 'users', label: 'Thành viên & Nhật ký', path: '/he-thong/nguoi-dung-bao-mat', keywords: 'thanh vien phan quyen nhat ky bao mat' },
+          ]
+        : []),
+    ];
+    const screens = allScreens.filter((s) => matchesAllTokens(s.label, s.keywords)).slice(0, 4);
+
+    res.json({ orders, customers, products, variants, creators, scripts, policies, vouchers, projects, notes, screens });
   });
 
-  // --- PRODUCTS ---
+  // --- PRODUCTS & SKU INVENTORY ---
   app.get('/api/products', requireAuth, (req, res) => {
     const q = (req.query.q || '').toString().trim().toLowerCase();
     const collection = (req.query.collection || '').toString().trim();
@@ -629,6 +576,7 @@ export function createApp(db) {
     const page = Math.max(1, Number(req.query.page) || 1);
     const pageSize = Math.min(200, Math.max(1, Number(req.query.pageSize) || 50));
 
+    const thresh = Number(db.prepare("SELECT value FROM app_settings WHERE key = 'low_stock_threshold'").get()?.value || 5);
     let rows = db
       .prepare(
         `SELECT p.*, COALESCE(pm.sold_qty, 0) AS sold_qty, COALESCE(pm.sold_revenue, 0) AS sold_revenue,
@@ -640,29 +588,35 @@ export function createApp(db) {
     const collections = [...new Set(rows.map((r) => r.collection).filter(Boolean))];
     const variantsByProd = new Map();
     for (const v of db.prepare('SELECT * FROM product_variants ORDER BY id ASC').all()) {
+      const enrichedVar = {
+        ...v,
+        available_stock: (Number(v.stock) || 0) - (Number(v.reserved_stock) || 0),
+        stock_state: classifySkuState(v, thresh),
+      };
       if (!variantsByProd.has(v.product_id)) variantsByProd.set(v.product_id, []);
-      variantsByProd.get(v.product_id).push(v);
+      variantsByProd.get(v.product_id).push(enrichedVar);
     }
-    rows = rows.map((r) => ({ ...r, variants: variantsByProd.get(r.id) || [] }));
+    rows = rows.map((r) => {
+      const vars = variantsByProd.get(r.id) || [];
+      return {
+        ...r,
+        variants: vars,
+        stock_state: classifyProductStockState(r, vars, thresh),
+      };
+    });
 
     if (collection) rows = rows.filter((r) => r.collection === collection);
     if (source) rows = rows.filter((r) => r.source === source);
-    if (stockState === 'out') rows = rows.filter((r) => (Number(r.total_stock) || 0) <= 0);
-    if (stockState === 'low') {
-      const thresh = Number(db.prepare("SELECT value FROM app_settings WHERE key = 'low_stock_threshold'").get()?.value || 5);
+    if (stockState) {
       rows = rows.filter((r) => {
-        const s = Number(r.total_stock) || 0;
-        const hasLowVar = (r.variants || []).some((v) => v.stock > 0 && v.stock < thresh);
-        return (s > 0 && s < thresh * 2) || hasLowVar;
+        if (stockState === 'low') return r.stock_state === 'low' || r.stock_state === 'out' || r.stock_state === 'negative';
+        return r.stock_state === stockState;
       });
     }
     if (q) {
-      rows = rows.filter(
-        (r) =>
-          (r.name || '').toLowerCase().includes(q) ||
-          (r.id || '').toLowerCase().includes(q) ||
-          (r.collection || '').toLowerCase().includes(q) ||
-          (r.fabric || '').toLowerCase().includes(q)
+      const qNorm = normalizeVNText(q);
+      rows = rows.filter((r) =>
+        normalizeVNText(`${r.name} ${r.id} ${r.collection} ${r.fabric}`).includes(qNorm)
       );
     }
 
@@ -682,8 +636,95 @@ export function createApp(db) {
     res.json({
       products: paged,
       collections,
+      threshold: thresh,
       pagination: { page: safePage, pageSize, total, totalPages },
     });
+  });
+
+  app.get('/api/inventory/skus', requireAuth, (req, res) => {
+    const stockState = (req.query.stockState || '').toString().trim();
+    const q = (req.query.q || '').toString().trim();
+    const thresh = Number(db.prepare("SELECT value FROM app_settings WHERE key = 'low_stock_threshold'").get()?.value || 5);
+
+    const variants = db
+      .prepare(
+        `SELECT pv.*, p.name AS product_name, p.collection, p.price, p.source AS product_source, p.stock_verified AS product_stock_verified
+         FROM product_variants pv
+         JOIN products p ON p.id = pv.product_id
+         ORDER BY p.name ASC, pv.color ASC, pv.size ASC`
+      )
+      .all()
+      .map((v) => ({
+        ...v,
+        available_stock: (Number(v.stock) || 0) - (Number(v.reserved_stock) || 0),
+        stock_state: classifySkuState(v, thresh),
+      }));
+
+    // Also include products that have 0 variants (e.g. website-only unverified models)
+    const prodWithVars = new Set(variants.map((v) => v.product_id));
+    const orphanProducts = db
+      .prepare('SELECT * FROM products')
+      .all()
+      .filter((p) => !prodWithVars.has(p.id))
+      .map((p) => ({
+        id: `prod-${p.id}`,
+        is_virtual: true,
+        product_id: p.id,
+        product_name: p.name,
+        collection: p.collection,
+        price: p.price,
+        color: p.color_pattern || 'Chưa phân màu',
+        size: p.sizes || 'Chưa có size',
+        stock: p.total_stock || 0,
+        reserved_stock: 0,
+        available_stock: p.total_stock || 0,
+        stock_verified: p.stock_verified ?? 0,
+        stock_state: classifyProductStockState(p, [], thresh),
+        updated_at: p.updated_at,
+      }));
+
+    let skus = [...variants, ...orphanProducts];
+    if (stockState) {
+      skus = skus.filter((s) => (stockState === 'low' ? ['low', 'out', 'negative'].includes(s.stock_state) : s.stock_state === stockState));
+    }
+    if (q) {
+      const qNorm = normalizeVNText(q);
+      skus = skus.filter((s) => normalizeVNText(`${s.product_name} ${s.product_id} ${s.color} ${s.size}`).includes(qNorm));
+    }
+    res.json({ skus, threshold: thresh });
+  });
+
+  app.put('/api/inventory/skus/:variantId', requireAuth, requireWrite, (req, res) => {
+    const id = Number(req.params.variantId);
+    const existing = db.prepare('SELECT * FROM product_variants WHERE id = ?').get(id);
+    if (!existing) return res.status(404).json({ error: 'Không tìm thấy SKU biến thể.' });
+    const b = req.body || {};
+    if (b.expectedVersion !== undefined && Number(b.expectedVersion) !== Number(existing.version || 1)) {
+      return res.status(409).json({ error: 'SKU vừa được cập nhật bởi người khác.', currentRecord: existing });
+    }
+    const nextStock = b.stock !== undefined ? Number(b.stock) : existing.stock;
+    const nextReserved = b.reserved_stock !== undefined ? Math.max(0, Number(b.reserved_stock) || 0) : (existing.reserved_stock || 0);
+    const nextVerified = b.stock_verified !== undefined ? (b.stock_verified ? 1 : 0) : 1;
+
+    db.prepare(`
+      UPDATE product_variants
+      SET stock = ?, reserved_stock = ?, stock_verified = ?, version = COALESCE(version, 1) + 1, updated_at = datetime('now')
+      WHERE id = ?
+    `).run(nextStock, nextReserved, nextVerified, id);
+
+    // Recalculate parent product total_stock & stock_detail as single source of truth
+    const prodVars = db.prepare('SELECT * FROM product_variants WHERE product_id = ? ORDER BY id ASC').all(existing.product_id);
+    const totalStock = prodVars.reduce((s, v) => s + (Number(v.stock) || 0), 0);
+    const stockDetail = prodVars.map((v) => `${v.color} (Size ${v.size}): ${v.stock}`).join(' | ');
+    db.prepare("UPDATE products SET total_stock = ?, stock_detail = ?, stock_verified = 1, updated_at = datetime('now') WHERE id = ?").run(
+      totalStock,
+      stockDetail,
+      existing.product_id
+    );
+
+    const updated = db.prepare('SELECT * FROM product_variants WHERE id = ?').get(id);
+    writeAudit(req, 'update', 'product_variant', String(id), existing, updated);
+    res.json({ variant: updated, productTotalStock: totalStock, productStockDetail: stockDetail });
   });
 
   app.get('/api/products/:id', requireAuth, (req, res) => {
@@ -767,13 +808,23 @@ export function createApp(db) {
   app.put('/api/products/:id', requireAuth, requireWrite, (req, res) => {
     const existing = db.prepare('SELECT * FROM products WHERE id = ?').get(req.params.id);
     if (!existing) return res.status(404).json({ error: 'Không tìm thấy sản phẩm' });
-    const p = { ...existing, ...(req.body || {}) };
+    const b = req.body || {};
+    if (b.expectedVersion !== undefined && Number(b.expectedVersion) !== Number(existing.version || 1)) {
+      return res.status(409).json({ error: 'Sản phẩm vừa được cập nhật bởi người khác.', currentRecord: existing });
+    }
+    const p = { ...existing, ...b };
+    const nextStockVerified =
+      b.stock_verified !== undefined
+        ? b.stock_verified ? 1 : 0
+        : Number(p.total_stock) > 0 || Number(p.price) > 0
+          ? 1
+          : existing.stock_verified;
     db.prepare(`
       UPDATE products SET
         name = ?, subtitle = ?, collection = ?, price = ?, original_price = ?,
         discount_percent = ?, color_pattern = ?, sizes = ?, stock_detail = ?,
-        total_stock = ?, fabric = ?, gsm_standard = ?, feng_shui = ?,
-        website_url = ?, status = ?, updated_at = datetime('now')
+        total_stock = ?, stock_verified = ?, cost_price = ?, fabric = ?, gsm_standard = ?, feng_shui = ?,
+        website_url = ?, status = ?, version = COALESCE(version, 1) + 1, updated_at = datetime('now')
       WHERE id = ?
     `).run(
       p.name,
@@ -786,6 +837,8 @@ export function createApp(db) {
       p.sizes,
       p.stock_detail,
       Number(p.total_stock) || 0,
+      nextStockVerified,
+      Number(p.cost_price) || 0,
       p.fabric,
       p.gsm_standard,
       p.feng_shui,
@@ -793,7 +846,9 @@ export function createApp(db) {
       p.status || 'active',
       req.params.id
     );
-    res.json({ product: db.prepare('SELECT * FROM products WHERE id = ?').get(req.params.id) });
+    const updated = db.prepare('SELECT * FROM products WHERE id = ?').get(req.params.id);
+    writeAudit(req, 'update', 'product', req.params.id, existing, updated);
+    res.json({ product: updated });
   });
 
   app.delete('/api/products/:id', requireAuth, requireAdmin, (req, res) => {
@@ -806,6 +861,9 @@ export function createApp(db) {
   // --- ORDERS ---
   app.get('/api/orders', requireAuth, (req, res) => {
     const q = (req.query.q || '').toString().trim().toLowerCase();
+    const queue = (req.query.queue || '').toString().trim();
+    const scope = (req.query.scope || '').toString().trim();
+    const excludeCancelled = req.query.excludeCancelled === '1' || scope === 'open';
     const status = (req.query.status || '').toString().trim();
     const paymentStatus = (req.query.paymentStatus || '').toString().trim();
     const province = (req.query.province || '').toString().trim();
@@ -819,7 +877,22 @@ export function createApp(db) {
     const page = Math.max(1, Number(req.query.page) || 1);
     const pageSize = Math.min(200, Math.max(1, Number(req.query.pageSize) || 25));
 
+    const isViewer = req.user?.role === 'viewer';
     let rows = db.prepare('SELECT * FROM orders ORDER BY order_date DESC, order_time DESC').all();
+
+    if (queue === 'verify_transfer') {
+      rows = rows.filter(isVerifyTransferOrder);
+    } else if (queue === 'cod_unsettled') {
+      rows = rows.filter(isCodUnsettledOrder);
+    } else if (queue === 'missing_tracking') {
+      rows = rows.filter(isMissingTrackingOrder);
+    } else if (queue === 'exceptions') {
+      rows = rows.filter((r) => isCancelledOrder(r) || r.transfer_proof_status === 'mismatch' || (Number(r.refunded_amount) || 0) > 0);
+    } else if (scope === 'open') {
+      rows = rows.filter((r) => isVerifyTransferOrder(r) || isCodUnsettledOrder(r) || isMissingTrackingOrder(r));
+    }
+
+    if (excludeCancelled) rows = rows.filter((r) => !isCancelledOrder(r));
     if (status) rows = rows.filter((r) => r.order_status === status);
     if (paymentStatus) rows = rows.filter((r) => r.payment_status === paymentStatus);
     if (province) rows = rows.filter((r) => (r.province || '') === province);
@@ -830,13 +903,9 @@ export function createApp(db) {
     if (from) rows = rows.filter((r) => (r.order_date || '') >= from);
     if (to) rows = rows.filter((r) => (r.order_date || '') <= to);
     if (q) {
-      rows = rows.filter(
-        (r) =>
-          (r.order_code || '').toLowerCase().includes(q) ||
-          (r.customer_name || '').toLowerCase().includes(q) ||
-          (r.phone || '').toLowerCase().includes(q) ||
-          (r.products_summary || '').toLowerCase().includes(q) ||
-          (r.email || '').toLowerCase().includes(q)
+      const qNorm = normalizeVNText(q);
+      rows = rows.filter((r) =>
+        normalizeVNText(`${r.order_code} ${r.customer_name} ${r.phone} ${r.products_summary} ${r.email} ${r.tracking_code}`).includes(qNorm)
       );
     }
 
@@ -853,11 +922,37 @@ export function createApp(db) {
     const total = rows.length;
     const totalPages = Math.max(1, Math.ceil(total / pageSize));
     const safePage = Math.min(page, totalPages);
-    const paged = rows.slice((safePage - 1) * pageSize, safePage * pageSize);
+    const pagedRaw = rows.slice((safePage - 1) * pageSize, safePage * pageSize);
+
+    const filteredAmount = rows.reduce((s, r) => s + (Number(r.total_amount) || 0), 0);
+    const pageAmount = pagedRaw.reduce((s, r) => s + (Number(r.total_amount) || 0), 0);
+
+    const maskOrder = (r) =>
+      isViewer
+        ? {
+            ...r,
+            phone: r.phone ? `${r.phone.slice(0, 3)}****${r.phone.slice(-3)}` : '',
+            email: '',
+            full_address: r.province || '',
+          }
+        : r;
 
     res.json({
-      orders: paged,
+      orders: pagedRaw.map(maskOrder),
       pagination: { page: safePage, pageSize, total, totalPages },
+      totals: {
+        totalCount: total,
+        pageCount: totalPages,
+        filteredAmount,
+        pageAmount,
+      },
+      meta: {
+        queue: queue || null,
+        scope: scope || null,
+        excludeCancelled,
+        asOf: nowVNISO(),
+        timezone: 'Asia/Ho_Chi_Minh',
+      },
     });
   });
 
@@ -894,9 +989,15 @@ export function createApp(db) {
     const existing = db.prepare('SELECT * FROM orders WHERE order_code = ?').get(req.params.orderCode);
     if (!existing) return res.status(404).json({ error: 'Không tìm thấy đơn hàng' });
     const b = req.body || {};
+    if (b.expectedVersion !== undefined && Number(b.expectedVersion) !== Number(existing.version || 1)) {
+      return res.status(409).json({
+        error: 'Đơn hàng vừa được cập nhật bởi người khác. Vui lòng xem bản mới nhất trước khi lưu.',
+        currentRecord: existing,
+      });
+    }
     let overrides = {};
     try { overrides = JSON.parse(existing.manual_overrides_json || '{}'); } catch { overrides = {}; }
-    for (const f of ['order_status', 'payment_status', 'tracking_code', 'carrier', 'notes']) {
+    for (const f of ['order_status', 'payment_status', 'tracking_code', 'carrier', 'notes', 'transfer_proof_status', 'refunded_amount']) {
       if (b[f] !== undefined && b[f] !== existing[f]) {
         overrides[f] = true;
       }
@@ -909,7 +1010,11 @@ export function createApp(db) {
         tracking_code = COALESCE(?, tracking_code),
         carrier = COALESCE(?, carrier),
         notes = COALESCE(?, notes),
+        transfer_proof_status = COALESCE(?, transfer_proof_status),
+        refunded_amount = COALESCE(?, refunded_amount),
+        refunded_at = COALESCE(?, refunded_at),
         manual_overrides_json = ?,
+        version = COALESCE(version, 1) + 1,
         updated_at = datetime('now')
       WHERE order_code = ?
     `).run(
@@ -918,6 +1023,9 @@ export function createApp(db) {
       b.tracking_code ?? null,
       b.carrier ?? null,
       b.notes ?? null,
+      b.transfer_proof_status ?? null,
+      b.refunded_amount !== undefined ? Number(b.refunded_amount) || 0 : null,
+      b.refunded_at ?? null,
       JSON.stringify(overrides),
       req.params.orderCode
     );
@@ -930,8 +1038,8 @@ export function createApp(db) {
       'update',
       'order',
       req.params.orderCode,
-      JSON.stringify({ order_status: existing.order_status, payment_status: existing.payment_status, tracking_code: existing.tracking_code, carrier: existing.carrier, notes: existing.notes }),
-      JSON.stringify({ order_status: updated.order_status, payment_status: updated.payment_status, tracking_code: updated.tracking_code, carrier: updated.carrier, notes: updated.notes })
+      JSON.stringify({ order_status: existing.order_status, payment_status: existing.payment_status, tracking_code: existing.tracking_code, carrier: existing.carrier, notes: existing.notes, version: existing.version }),
+      JSON.stringify({ order_status: updated.order_status, payment_status: updated.payment_status, tracking_code: updated.tracking_code, carrier: updated.carrier, notes: updated.notes, version: updated.version })
     );
     rebuildCustomersFromOrders(db);
     res.json({ order: updated });
@@ -947,20 +1055,24 @@ export function createApp(db) {
     const sortDir = req.query.sortDir === 'asc' ? 'ASC' : 'DESC';
     const page = Math.max(1, Number(req.query.page) || 1);
     const pageSize = Math.min(200, Math.max(1, Number(req.query.pageSize) || 25));
+    const isViewer = req.user?.role === 'viewer';
 
-    let rows = db.prepare('SELECT * FROM customers ORDER BY total_spent DESC, total_orders DESC').all();
+    let rows = db
+      .prepare(
+        `SELECT c.*,
+                COALESCE(cs.paid_spent, 0) AS paid_spent,
+                COALESCE(cs.active_spent, c.total_spent) AS booked_spent
+         FROM customers c
+         LEFT JOIN v_customer_stats cs ON cs.customer_id = c.id
+         ORDER BY c.total_spent DESC, c.total_orders DESC`
+      )
+      .all();
     if (province) rows = rows.filter((r) => (r.province || '') === province);
     if (tag) rows = rows.filter((r) => (r.tags || '').toLowerCase().includes(tag));
     if (repeatOnly) rows = rows.filter((r) => (Number(r.total_orders) || 0) >= 2);
     if (q) {
-      rows = rows.filter(
-        (r) =>
-          (r.name || '').toLowerCase().includes(q) ||
-          (r.phone || '').toLowerCase().includes(q) ||
-          (r.email || '').toLowerCase().includes(q) ||
-          (r.province || '').toLowerCase().includes(q) ||
-          (r.tags || '').toLowerCase().includes(q)
-      );
+      const qNorm = normalizeVNText(q);
+      rows = rows.filter((r) => normalizeVNText(`${r.name} ${r.phone} ${r.email} ${r.province} ${r.tags}`).includes(qNorm));
     }
 
     rows.sort((a, b) => {
@@ -974,27 +1086,52 @@ export function createApp(db) {
     const total = rows.length;
     const totalPages = Math.max(1, Math.ceil(total / pageSize));
     const safePage = Math.min(page, totalPages);
-    const paged = rows.slice((safePage - 1) * pageSize, safePage * pageSize);
+    const pagedRaw = rows.slice((safePage - 1) * pageSize, safePage * pageSize);
+    const maskCustomer = (c) =>
+      isViewer
+        ? { ...c, phone: c.phone ? `${c.phone.slice(0, 3)}****${c.phone.slice(-3)}` : '', email: '', full_address: c.province || '' }
+        : c;
+
+    const totalBookedAll = rows.reduce((s, r) => s + (Number(r.booked_spent) || 0), 0);
+    const totalPaidAll = rows.reduce((s, r) => s + (Number(r.paid_spent) || 0), 0);
 
     res.json({
-      customers: paged,
+      customers: pagedRaw.map(maskCustomer),
       pagination: { page: safePage, pageSize, total, totalPages },
+      totals: { totalCount: total, totalBookedAll, totalPaidAll },
     });
   });
 
   app.get('/api/customers/:id', requireAuth, (req, res) => {
     const id = Number(req.params.id);
-    const customer = db.prepare('SELECT * FROM customers WHERE id = ?').get(id);
+    const isViewer = req.user?.role === 'viewer';
+    const customer = db
+      .prepare(
+        `SELECT c.*, COALESCE(cs.paid_spent, 0) AS paid_spent, COALESCE(cs.active_spent, c.total_spent) AS booked_spent
+         FROM customers c
+         LEFT JOIN v_customer_stats cs ON cs.customer_id = c.id
+         WHERE c.id = ?`
+      )
+      .get(id);
     if (!customer) return res.status(404).json({ error: 'Không tìm thấy khách hàng' });
     const orders = db
       .prepare(
         `SELECT * FROM orders
-         WHERE (phone IS NOT NULL AND phone = ?)
+         WHERE customer_id = ?
+            OR (phone IS NOT NULL AND phone = ?)
             OR (email IS NOT NULL AND lower(email) = lower(?))
          ORDER BY order_date DESC, order_time DESC`
       )
-      .all(customer.phone || '__none__', customer.email || '__none__');
-    res.json({ customer, orders });
+      .all(id, customer.phone || '__none__', customer.email || '__none__')
+      .map((o) =>
+        isViewer
+          ? { ...o, phone: o.phone ? `${o.phone.slice(0, 3)}****${o.phone.slice(-3)}` : '', email: '', full_address: o.province || '' }
+          : o
+      );
+    const maskedCustomer = isViewer
+      ? { ...customer, phone: customer.phone ? `${customer.phone.slice(0, 3)}****${customer.phone.slice(-3)}` : '', email: '', full_address: customer.province || '' }
+      : customer;
+    res.json({ customer: maskedCustomer, orders });
   });
 
   app.patch('/api/customers/:id', requireAuth, requireWrite, (req, res) => {
@@ -1076,6 +1213,76 @@ export function createApp(db) {
   app.delete('/api/notes/:id', requireAuth, requireWrite, (req, res) => {
     db.prepare('DELETE FROM notes_items WHERE id = ?').run(Number(req.params.id));
     res.json({ ok: true });
+  });
+
+  app.post('/api/notes/:id/to-task', requireAuth, requireWrite, (req, res) => {
+    const id = Number(req.params.id);
+    const note = db.prepare('SELECT * FROM notes_items WHERE id = ?').get(id);
+    if (!note) return res.status(404).json({ error: 'Không tìm thấy ghi chú' });
+    if (note.linked_task_id) {
+      const existingTask = db.prepare('SELECT * FROM tasks WHERE id = ?').get(note.linked_task_id);
+      if (existingTask) return res.json({ task: existingTask, deduplicated: true });
+    }
+    const reqId = `note-to-task-${id}`;
+    const info = db
+      .prepare(
+        `INSERT OR IGNORE INTO tasks (title, description, status, priority, group_name, entity_type, entity_id, request_id, source)
+         VALUES (?, ?, 'todo', ?, ?, 'note', ?, ?, 'manual')`
+      )
+      .run(note.title, note.content || '', note.priority || 'medium', note.category || 'general', String(id), reqId);
+    const task = info.lastInsertRowid
+      ? db.prepare('SELECT * FROM tasks WHERE id = ?').get(info.lastInsertRowid)
+      : db.prepare('SELECT * FROM tasks WHERE request_id = ?').get(reqId);
+    db.prepare("UPDATE notes_items SET linked_task_id = ?, updated_at = datetime('now') WHERE id = ?").run(task.id, id);
+    writeAudit(req, 'create', 'task', String(task.id), null, { from_note_id: id, title: task.title });
+    res.status(201).json({ task });
+  });
+
+  // --- POLICIES (Shared with Vouchers & CSKH Tư vấn) ---
+  app.get('/api/policies', requireAuth, (req, res) => {
+    const active = req.query.active;
+    let rows = db.prepare('SELECT * FROM policies ORDER BY is_active DESC, id ASC').all();
+    if (active === '1') rows = rows.filter((r) => r.is_active === 1);
+    res.json({ policies: rows });
+  });
+
+  app.post('/api/policies', requireAuth, requireWrite, (req, res) => {
+    const b = req.body || {};
+    if (!b.title) return res.status(400).json({ error: 'Thiếu tiêu đề chính sách.' });
+    const slug =
+      b.slug ||
+      String(b.title)
+        .normalize('NFD')
+        .replace(/[\u0300-\u036f]/g, '')
+        .replace(/[đĐ]/g, 'd')
+        .toLowerCase()
+        .replace(/[^a-z0-9]+/g, '-')
+        .replace(/^-|-$/g, '') ||
+      `policy-${Date.now()}`;
+    db.prepare(`
+      INSERT INTO policies (slug, category, title, content, effective_date, approved_by, is_active, updated_at)
+      VALUES (?, ?, ?, ?, ?, ?, ?, datetime('now'))
+      ON CONFLICT(slug) DO UPDATE SET
+        category = excluded.category,
+        title = excluded.title,
+        content = excluded.content,
+        effective_date = excluded.effective_date,
+        approved_by = excluded.approved_by,
+        is_active = excluded.is_active,
+        version = COALESCE(policies.version, 1) + 1,
+        updated_at = datetime('now')
+    `).run(
+      slug,
+      b.category || 'general',
+      String(b.title).trim(),
+      b.content || '',
+      b.effective_date || nowVNISO().slice(0, 10),
+      b.approved_by || req.user?.name || 'Chủ shop QNS',
+      b.is_active === 0 || b.is_active === false ? 0 : 1
+    );
+    const saved = db.prepare('SELECT * FROM policies WHERE slug = ?').get(slug);
+    writeAudit(req, 'upsert', 'policy', slug, null, saved);
+    res.status(201).json({ policy: saved });
   });
 
   // --- SHEET SOURCES & DYNAMIC TABS ---
