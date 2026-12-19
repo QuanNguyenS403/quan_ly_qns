@@ -1,7 +1,11 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import http from 'node:http';
+import fs from 'node:fs';
+import os from 'node:os';
+import path from 'node:path';
 import * as XLSX from 'xlsx';
+import { DatabaseSync } from 'node:sqlite';
 import { createDatabase } from '../server/db.js';
 import { createApp } from '../server/app.js';
 import { ingestWorkbookBuffer, ingestTabsAoa } from '../server/sync.js';
@@ -566,5 +570,66 @@ test('Stage 1: Server-side pagination, filtering, search, customer profile, and 
     assert.equal(getPriorityLabel('high'), 'Cao');
   } finally {
     server.close();
+  }
+});
+
+test('Stage 2: Migration creates backup, backfills normalized tables from legacy dynamic_sheet_tabs, and is idempotent', () => {
+  const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'qns-mig-'));
+  const dbFile = path.join(tmpDir, 'test-legacy.db');
+  try {
+    // Simulate a legacy DB before schema_migrations existed
+    const legacy = new DatabaseSync(dbFile);
+    legacy.exec(`
+      CREATE TABLE users (id INTEGER PRIMARY KEY AUTOINCREMENT, email TEXT UNIQUE NOT NULL, name TEXT NOT NULL, role TEXT NOT NULL DEFAULT 'staff', password_hash TEXT NOT NULL, created_at TEXT NOT NULL DEFAULT (datetime('now')), last_login_at TEXT);
+      CREATE TABLE sessions (token_hash TEXT PRIMARY KEY, user_id INTEGER NOT NULL, expires_at TEXT NOT NULL, created_at TEXT NOT NULL DEFAULT (datetime('now')));
+      CREATE TABLE products (id TEXT PRIMARY KEY, slug TEXT, name TEXT NOT NULL, subtitle TEXT, collection TEXT, price REAL DEFAULT 0, original_price REAL, discount_percent REAL DEFAULT 0, color_pattern TEXT, sizes TEXT, stock_detail TEXT, total_stock INTEGER DEFAULT 0, fabric TEXT, gsm_standard TEXT, feng_shui TEXT, rating REAL DEFAULT 5.0, review_count INTEGER DEFAULT 0, website_url TEXT, status TEXT NOT NULL DEFAULT 'active', source TEXT NOT NULL DEFAULT 'sheet', updated_at TEXT NOT NULL DEFAULT (datetime('now')));
+      CREATE TABLE orders (order_code TEXT PRIMARY KEY, order_date TEXT, order_time TEXT, customer_name TEXT, phone TEXT, email TEXT, address TEXT, ward TEXT, district TEXT, province TEXT, full_address TEXT, products_summary TEXT, variants_summary TEXT, quantities_summary TEXT, subtotal REAL DEFAULT 0, shipping_fee REAL DEFAULT 0, discount_amount REAL DEFAULT 0, voucher_code TEXT, total_amount REAL DEFAULT 0, payment_method TEXT, payment_status TEXT, notes TEXT, order_status TEXT, source TEXT, tracking_code TEXT, carrier TEXT, updated_at TEXT NOT NULL DEFAULT (datetime('now')));
+      CREATE TABLE order_items (id INTEGER PRIMARY KEY AUTOINCREMENT, order_code TEXT NOT NULL, order_date TEXT, customer_name TEXT, product_name TEXT, color TEXT, size TEXT, quantity INTEGER DEFAULT 1, unit_price REAL DEFAULT 0, line_total REAL DEFAULT 0);
+      CREATE TABLE customers (id INTEGER PRIMARY KEY AUTOINCREMENT, customer_key TEXT UNIQUE NOT NULL, name TEXT, phone TEXT, email TEXT, province TEXT, full_address TEXT, total_orders INTEGER DEFAULT 0, total_spent REAL DEFAULT 0, last_order_date TEXT, tags TEXT DEFAULT '', notes TEXT DEFAULT '', updated_at TEXT NOT NULL DEFAULT (datetime('now')));
+      CREATE TABLE notes_items (id INTEGER PRIMARY KEY AUTOINCREMENT, category TEXT NOT NULL DEFAULT 'general', title TEXT NOT NULL, content TEXT NOT NULL DEFAULT '', status TEXT NOT NULL DEFAULT 'reference', priority TEXT NOT NULL DEFAULT 'medium', tags TEXT DEFAULT '', source TEXT DEFAULT 'manual', created_at TEXT NOT NULL DEFAULT (datetime('now')), updated_at TEXT NOT NULL DEFAULT (datetime('now')));
+      CREATE TABLE sheet_sources (id INTEGER PRIMARY KEY AUTOINCREMENT, spreadsheet_id TEXT UNIQUE NOT NULL, name TEXT NOT NULL, url TEXT NOT NULL, auth_mode TEXT NOT NULL DEFAULT 'public_export', last_synced_at TEXT, last_status TEXT NOT NULL DEFAULT 'pending', last_message TEXT DEFAULT '', row_count INTEGER DEFAULT 0, auto_sync_enabled INTEGER NOT NULL DEFAULT 1);
+      CREATE TABLE dynamic_sheet_tabs (id INTEGER PRIMARY KEY AUTOINCREMENT, spreadsheet_id TEXT NOT NULL, sheet_name TEXT NOT NULL, headers_json TEXT NOT NULL, rows_json TEXT NOT NULL, row_count INTEGER DEFAULT 0, synced_at TEXT NOT NULL DEFAULT (datetime('now')), UNIQUE(spreadsheet_id, sheet_name));
+      CREATE TABLE sync_logs (id INTEGER PRIMARY KEY AUTOINCREMENT, source_type TEXT NOT NULL, target TEXT NOT NULL, status TEXT NOT NULL, details TEXT, records_affected INTEGER DEFAULT 0, created_at TEXT NOT NULL DEFAULT (datetime('now')));
+      CREATE TABLE app_settings (key TEXT PRIMARY KEY, value TEXT NOT NULL, updated_at TEXT NOT NULL DEFAULT (datetime('now')));
+    `);
+    legacy.prepare("INSERT INTO products (id, slug, name, price, stock_detail, total_stock) VALUES ('the-classic-set', 'feliz-set', 'FELIZ SET', 698000, 'Đỏ (Size S): 50 | Đỏ (Size M): 50', 100)").run();
+    legacy.prepare("INSERT INTO customers (customer_key, name, phone) VALUES ('0901234567', 'Khách Test', '0901234567')").run();
+    legacy.prepare("INSERT INTO orders (order_code, order_date, customer_name, phone, voucher_code, total_amount, payment_status, order_status) VALUES ('QNS-MIG-1', '2026-12-10', 'Khách Test', '0901234567', 'QNS10', 628200, 'PAID', 'CONFIRMED')").run();
+    legacy.prepare("INSERT INTO order_items (order_code, product_name, color, size, quantity, unit_price, line_total) VALUES ('QNS-MIG-1', 'FELIZ SET', 'Đỏ', 'S', 1, 698000, 698000)").run();
+    legacy.prepare("INSERT INTO notes_items (category, title, content, source) VALUES ('operations', 'Old sync note', 'Duplicate', 'sheet1_sync')").run();
+    legacy.prepare("INSERT INTO dynamic_sheet_tabs (spreadsheet_id, sheet_name, headers_json, rows_json, row_count) VALUES (?, ?, ?, ?, ?)").run(
+      'sheet-1',
+      'Kế Toán',
+      JSON.stringify(['Nguyên Vật Liệu', 'Xưởng', 'Đơn vị', 'Thành Tiền', 'TẤT TOÁN', 'Sản Phẩm (Pyjama)', 'Số Lượng', 'Đơn Giá', 'Tổng']),
+      JSON.stringify([{ 'Nguyên Vật Liệu': 'Vải', 'Xưởng': 'Vinh', 'Đơn vị': 'Mét', 'Thành Tiền': '2.091.000 đ', 'TẤT TOÁN': '10.000.000 đ', 'Sản Phẩm (Pyjama)': 'Feliz (S)', 'Số Lượng': 50, 'Đơn Giá': '77.907 đ', 'Tổng': '3.895.350 đ' }]),
+      1
+    );
+    legacy.close();
+
+    const db1 = createDatabase(dbFile);
+    const backupFiles = fs.readdirSync(path.join(tmpDir, 'backups'));
+    assert.ok(backupFiles.length >= 1, 'Expected pre-migration DB backup');
+    assert.equal(db1.prepare("SELECT COUNT(*) AS c FROM notes_items WHERE source = 'sheet1_sync'").get().c, 0);
+    assert.equal(db1.prepare('SELECT COUNT(*) AS c FROM cost_items').get().c, 1);
+    assert.equal(db1.prepare('SELECT COUNT(*) AS c FROM product_costs').get().c, 1);
+    assert.equal(db1.prepare('SELECT COUNT(*) AS c FROM product_variants').get().c, 2);
+    const orderRow = db1.prepare("SELECT customer_id FROM orders WHERE order_code = 'QNS-MIG-1'").get();
+    assert.ok(orderRow.customer_id > 0);
+    const itemRow = db1.prepare("SELECT product_id, variant_id FROM order_items WHERE order_code = 'QNS-MIG-1'").get();
+    assert.equal(itemRow.product_id, 'the-classic-set');
+    assert.ok(itemRow.variant_id > 0);
+    const pm = db1.prepare("SELECT * FROM v_product_metrics WHERE product_id = 'the-classic-set'").get();
+    assert.equal(pm.sold_qty, 1);
+    assert.equal(pm.unit_cost, 77907);
+    assert.equal(pm.gross_profit, 698000 - 77907);
+    db1.close();
+
+    // Idempotent second run
+    const db2 = createDatabase(dbFile);
+    assert.equal(db2.prepare('SELECT COUNT(*) AS c FROM cost_items').get().c, 1);
+    assert.equal(db2.prepare('SELECT COUNT(*) AS c FROM product_variants').get().c, 2);
+    db2.close();
+  } finally {
+    fs.rmSync(tmpDir, { recursive: true, force: true });
   }
 });

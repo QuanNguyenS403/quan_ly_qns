@@ -2,6 +2,7 @@ import { DatabaseSync } from 'node:sqlite';
 import crypto from 'node:crypto';
 import fs from 'node:fs';
 import path from 'node:path';
+import { runMigrations } from './migrations.js';
 
 export function hashPassword(password) {
   const salt = crypto.randomBytes(16).toString('hex');
@@ -190,6 +191,7 @@ export function createDatabase(dbPath) {
   `);
 
   seedInitialData(db);
+  runMigrations(db, resolvedPath);
   return db;
 }
 
