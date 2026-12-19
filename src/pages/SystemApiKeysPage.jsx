@@ -155,12 +155,12 @@ export default function SystemApiKeysPage() {
 
       {/* API Docs Summary */}
       <div className="qns-card p-5 space-y-3 text-xs">
-        <h2 className="text-sm font-semibold text-white">Tài liệu Webhook Push API (11 loại dữ liệu)</h2>
+        <h2 className="text-sm font-semibold text-white">Tài liệu Webhook Push API (12 loại dữ liệu & tín hiệu)</h2>
         <div className="p-3 rounded-xl bg-[#0b0d12] border border-white/10 space-y-1">
           <div><span className="text-slate-400">Endpoint:</span> <code className="text-amber-300">POST {window.location.origin}/api/sync/webhook</code></div>
           <div><span className="text-slate-400">Headers:</span> <code className="text-emerald-300">x-api-key: &lt;KHOA_API&gt;</code> · <code className="text-sky-300">Idempotency-Key: &lt;MA_CHONG_TRUNG&gt;</code></div>
           <div className="text-slate-300 pt-1">
-            Loại hỗ trợ (<code>type</code>): <code>order</code>, <code>order_items</code>, <code>product</code>, <code>customer</code>, <code>task</code>, <code>note</code>, <code>creator</code>, <code>cost_item</code>, <code>cskh_script</code>, <code>cskh_insight</code>, <code>content_item</code>.
+            Loại hỗ trợ (<code>type</code>): <code>trigger_sync</code> (tín hiệu kéo ngay từ Sheet riêng tư), <code>order</code>, <code>order_items</code>, <code>product</code>, <code>customer</code>, <code>task</code>, <code>note</code>, <code>creator</code>, <code>cost_item</code>, <code>cskh_script</code>, <code>cskh_insight</code>, <code>content_item</code>.
           </div>
         </div>
         <div className="text-slate-400">Tài liệu chi tiết và mã mẫu Google Apps Script được lưu tại <code>docs/api.md</code>.</div>

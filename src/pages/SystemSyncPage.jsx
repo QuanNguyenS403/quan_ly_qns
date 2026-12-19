@@ -9,6 +9,11 @@ import {
   Table,
   ExternalLink,
   Sliders,
+  ShieldCheck,
+  Copy,
+  Check,
+  Trash2,
+  KeyRound,
 } from 'lucide-react';
 import { apiFetch, formatDateTimeVN } from '../api';
 import { getSyncStatusLabel } from '../lib/labels';
@@ -27,6 +32,11 @@ export default function SystemSyncPage({ onRefreshAll }) {
   const [newSheetName, setNewSheetName] = useState('');
   const [uploadTargetId, setUploadTargetId] = useState('1TnpncVKRa66Rjb_IFq_-W5yAWS-Lyvb8sQYBjHQCJec');
   const [statusMsg, setStatusMsg] = useState('');
+  const [saJsonText, setSaJsonText] = useState('');
+  const [savingSa, setSavingSa] = useState(false);
+  const [testingSa, setTestingSa] = useState(false);
+  const [saTestResult, setSaTestResult] = useState(null);
+  const [copiedEmail, setCopiedEmail] = useState(false);
 
   const load = useCallback(async () => {
     setLoading(true);
@@ -136,6 +146,76 @@ export default function SystemSyncPage({ onRefreshAll }) {
     setStatusMsg('Đã lưu cấu hình ngưỡng tồn kho và chu kỳ đồng bộ.');
   }
 
+  async function saveServiceAccountRaw(rawJson) {
+    setSavingSa(true);
+    setStatusMsg('');
+    try {
+      const res = await apiFetch('/api/sync/google-service-account', {
+        method: 'POST',
+        body: JSON.stringify({ jsonContent: rawJson }),
+      });
+      setSaJsonText('');
+      setSaTestResult(null);
+      setStatusMsg(`Đã lưu Google Service Account (${res.status?.clientEmail}). Hãy chia sẻ quyền Xem 2 Google Sheet cho email này rồi bấm Kiểm tra.`);
+      await load();
+    } catch (err) {
+      setStatusMsg(`Lỗi cấu hình Service Account: ${err.message}`);
+    } finally {
+      setSavingSa(false);
+    }
+  }
+
+  async function handleUploadSaFile(e) {
+    const file = e.target.files?.[0];
+    if (!file) return;
+    try {
+      const text = await file.text();
+      await saveServiceAccountRaw(text);
+    } finally {
+      e.target.value = '';
+    }
+  }
+
+  async function handleSaveSaPaste(e) {
+    e.preventDefault();
+    if (!saJsonText.trim()) return;
+    await saveServiceAccountRaw(saJsonText);
+  }
+
+  async function handleTestSa() {
+    setTestingSa(true);
+    setStatusMsg('');
+    try {
+      const res = await apiFetch('/api/sync/google-service-account/test', { method: 'POST' });
+      setSaTestResult(res);
+      setStatusMsg(
+        res.ok
+          ? 'Kết nối Google Sheets API v4 (Service Account) thành công với tất cả Sheet!'
+          : 'Một số Sheet chưa được chia sẻ quyền Xem cho Service Account.'
+      );
+      await load();
+    } catch (err) {
+      setStatusMsg(`Lỗi kiểm tra: ${err.message}`);
+    } finally {
+      setTestingSa(false);
+    }
+  }
+
+  async function handleDeleteSa() {
+    if (!confirm('Xóa file cấu hình Google Service Account hiện tại?')) return;
+    await apiFetch('/api/sync/google-service-account', { method: 'DELETE' });
+    setSaTestResult(null);
+    setStatusMsg('Đã xóa cấu hình Google Service Account.');
+    await load();
+  }
+
+  function copySaEmail(email) {
+    if (!email) return;
+    navigator.clipboard.writeText(email);
+    setCopiedEmail(true);
+    setTimeout(() => setCopiedEmail(false), 1800);
+  }
+
   if (loading && !syncData) return <LoadingSkeleton rows={5} />;
   if (error && !syncData) return <ErrorState message={error} onRetry={load} />;
 
@@ -191,9 +271,13 @@ export default function SystemSyncPage({ onRefreshAll }) {
               </div>
 
               <div className="bg-[#0b0d12] rounded-xl p-3 border border-white/10 space-y-1">
-                <div className="flex items-center gap-2">
+                <div className="flex flex-wrap items-center gap-2">
                   <span className="text-slate-400">Trạng thái:</span>
                   <StatusBadge code={src.last_status} label={getSyncStatusLabel(src.last_status)} />
+                  <StatusBadge
+                    code={src.auth_mode === 'service_account' ? 'success' : 'pending'}
+                    label={src.auth_mode === 'service_account' ? 'Service Account API v4' : 'Public Export'}
+                  />
                 </div>
                 <div className="text-slate-300">{src.last_message}</div>
                 {src.last_synced_at && <div className="text-slate-400">Lần cuối: {formatDateTimeVN(src.last_synced_at)}</div>}
@@ -212,6 +296,133 @@ export default function SystemSyncPage({ onRefreshAll }) {
             </div>
           );
         })}
+      </div>
+
+      {/* Google Service Account (Private Sheets API v4) */}
+      <div className="qns-card p-5 space-y-4 text-xs">
+        <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+          <div className="flex items-center gap-2">
+            <ShieldCheck className={`w-4 h-4 ${syncData?.serviceAccount?.configured ? 'text-emerald-400' : 'text-amber-300'}`} />
+            <div>
+              <h2 className="text-sm font-semibold text-white">
+                Kết nối API v4 cho Google Sheet riêng tư (Service Account JSON)
+              </h2>
+              <p className="text-slate-400">
+                Cho phép website đọc dữ liệu 1 chiều từ 2 Google Sheet ở chế độ Giới hạn người truy cập (Restricted).
+              </p>
+            </div>
+          </div>
+          <StatusBadge
+            code={syncData?.serviceAccount?.configured ? 'success' : 'pending'}
+            label={syncData?.serviceAccount?.configured ? 'Đã cấu hình Service Account' : 'Chưa cấu hình'}
+          />
+        </div>
+
+        {syncData?.serviceAccount?.configured ? (
+          <div className="p-3.5 rounded-xl bg-[#0b0d12] border border-white/10 space-y-3">
+            <div className="flex flex-wrap items-center justify-between gap-2">
+              <div className="space-y-1">
+                <div className="text-slate-400">
+                  Email Service Account (dán vào mục <strong className="text-slate-200">Chia sẻ / Share</strong> của 2 Sheet với quyền <strong className="text-emerald-300">Người xem</strong>):
+                </div>
+                <div className="flex flex-wrap items-center gap-2">
+                  <code className="text-emerald-300 font-mono break-all">{syncData.serviceAccount.clientEmail}</code>
+                  <button
+                    type="button"
+                    onClick={() => copySaEmail(syncData.serviceAccount.clientEmail)}
+                    className="px-2.5 py-1 rounded-lg bg-white/10 hover:bg-white/15 text-white inline-flex items-center gap-1 cursor-pointer"
+                  >
+                    {copiedEmail ? <Check className="w-3.5 h-3.5 text-emerald-300" /> : <Copy className="w-3.5 h-3.5" />}
+                    {copiedEmail ? 'Đã chép' : 'Sao chép email'}
+                  </button>
+                </div>
+                {syncData.serviceAccount.projectId && (
+                  <div className="text-slate-400">
+                    Project ID: <span className="font-mono text-slate-300">{syncData.serviceAccount.projectId}</span>
+                  </div>
+                )}
+              </div>
+
+              <div className="flex flex-wrap items-center gap-2">
+                <button
+                  type="button"
+                  onClick={handleTestSa}
+                  disabled={testingSa}
+                  className="px-3.5 py-2 rounded-xl bg-amber-400 hover:bg-amber-300 text-slate-950 font-semibold inline-flex items-center gap-1.5 cursor-pointer disabled:opacity-60"
+                >
+                  <RefreshCw className={`w-3.5 h-3.5 ${testingSa ? 'animate-spin' : ''}`} />
+                  {testingSa ? 'Đang kiểm tra...' : 'Kiểm tra quyền truy cập 2 Sheet'}
+                </button>
+                {syncData.serviceAccount.source === 'file' && (
+                  <button
+                    type="button"
+                    onClick={handleDeleteSa}
+                    className="px-3 py-2 rounded-xl bg-rose-500/15 hover:bg-rose-500/25 text-rose-300 inline-flex items-center gap-1 cursor-pointer"
+                  >
+                    <Trash2 className="w-3.5 h-3.5" /> Xóa key
+                  </button>
+                )}
+              </div>
+            </div>
+
+            {saTestResult?.checks && (
+              <div className="grid grid-cols-1 md:grid-cols-2 gap-2.5 pt-2 border-t border-white/10">
+                {saTestResult.checks.map((c) => (
+                  <div
+                    key={c.spreadsheetId}
+                    className={`p-3 rounded-xl border ${
+                      c.ok ? 'bg-emerald-500/10 border-emerald-500/30' : 'bg-rose-500/10 border-rose-500/30'
+                    }`}
+                  >
+                    <div className="flex items-center justify-between gap-2 font-semibold text-white">
+                      <span>{c.name}</span>
+                      <StatusBadge code={c.ok ? 'success' : 'error'} label={c.ok ? 'Đã kết nối' : 'Chưa có quyền'} />
+                    </div>
+                    {c.ok ? (
+                      <div className="text-slate-300 mt-1">
+                        {c.title} · {c.tabCount} tabs ({c.tabNames?.slice(0, 4).join(', ')}
+                        {c.tabNames?.length > 4 ? '...' : ''})
+                      </div>
+                    ) : (
+                      <div className="text-rose-200 mt-1">{c.error}</div>
+                    )}
+                  </div>
+                ))}
+              </div>
+            )}
+          </div>
+        ) : (
+          <div className="p-3.5 rounded-xl bg-amber-500/5 border border-amber-500/20 text-slate-300 space-y-1">
+            <div className="font-semibold text-amber-300">Hướng dẫn 3 bước bảo mật 2 Google Sheet:</div>
+            <div>1. Trên Google Cloud Console: bật <strong>Google Sheets API</strong>, tạo <strong>Service Account</strong> và tải file <strong>JSON Key</strong>.</div>
+            <div>2. Tải file <code>.json</code> lên bên dưới (hoặc lưu vào <code>secrets/google-service-account.json</code>).</div>
+            <div>3. Mở 2 Google Sheet → <strong>Chia sẻ (Share)</strong> → thêm email Service Account (quyền <strong>Người xem</strong>) → đổi quyền chung sang <strong>Bị hạn chế (Restricted)</strong>.</div>
+          </div>
+        )}
+
+        <div className="grid grid-cols-1 lg:grid-cols-3 gap-3 items-start">
+          <label className="px-4 py-2.5 rounded-xl bg-white/10 hover:bg-white/15 text-white font-semibold cursor-pointer inline-flex items-center justify-center gap-2">
+            <KeyRound className="w-4 h-4 text-amber-300" />
+            {savingSa ? 'Đang lưu...' : 'Tải lên file Service Account (.json)'}
+            <input type="file" accept=".json,application/json" onChange={handleUploadSaFile} className="hidden" />
+          </label>
+          <form onSubmit={handleSaveSaPaste} className="lg:col-span-2 flex flex-col sm:flex-row gap-2">
+            <textarea
+              rows={2}
+              value={saJsonText}
+              onChange={(e) => setSaJsonText(e.target.value)}
+              placeholder='Hoặc dán toàn bộ nội dung file JSON Service Account {"type":"service_account",...} vào đây...'
+              className="qns-input flex-1 px-3 py-2 font-mono"
+            />
+            <button
+              type="submit"
+              disabled={savingSa || !saJsonText.trim()}
+              className="px-4 py-2 rounded-xl bg-amber-400 hover:bg-amber-300 text-slate-950 font-semibold cursor-pointer disabled:opacity-50 shrink-0"
+            >
+              Lưu JSON
+            </button>
+          </form>
+        </div>
       </div>
 
       {/* Upload + Settings */}

@@ -11,10 +11,18 @@ import {
   syncGoogleSheetSource,
   syncWebsiteSitemap,
   processWebhookPush,
+  triggerSheetSignalSync,
   rebuildCustomersFromOrders,
   extractMasterSheetData,
   syncEvents,
 } from './sync.js';
+import {
+  getServiceAccountStatus,
+  saveServiceAccountCredentialsFile,
+  deleteServiceAccountCredentialsFile,
+  loadServiceAccountCredentials,
+  verifySheetAccessWithServiceAccount,
+} from './googleSheetsAuth.js';
 import { registerModuleRoutes } from './routesModules.js';
 
 const SESSION_COOKIE = 'qns_session';
@@ -299,7 +307,7 @@ export function createApp(db) {
     return matched;
   }
 
-  app.post('/api/sync/webhook', (req, res) => {
+  app.post('/api/sync/webhook', async (req, res) => {
     const headerKey =
       req.headers['x-api-key'] ||
       (req.headers.authorization && req.headers.authorization.startsWith('Bearer ')
@@ -322,6 +330,14 @@ export function createApp(db) {
 
     db.prepare("UPDATE api_keys SET last_used_at = datetime('now') WHERE id = ?").run(matchedKey.id);
 
+    const runWebhookAction = async () => {
+      const payloadType = String(req.body?.type || '').trim();
+      if (payloadType === 'trigger_sync' || payloadType === 'sheet_signal') {
+        return await triggerSheetSignalSync(db, req.body);
+      }
+      return processWebhookPush(db, req.body);
+    };
+
     // Optional Idempotency-Key support
     const idempotencyKey = req.headers['idempotency-key'] ? String(req.headers['idempotency-key']).trim() : '';
     if (idempotencyKey) {
@@ -331,7 +347,7 @@ export function createApp(db) {
         return res.json({ ...JSON.parse(existing.response_json), idempotentReplay: true });
       }
       try {
-        const result = processWebhookPush(db, req.body);
+        const result = await runWebhookAction();
         db.prepare('INSERT OR IGNORE INTO idempotency_keys (key_hash, response_json) VALUES (?, ?)').run(
           keyHash,
           JSON.stringify(result)
@@ -343,7 +359,7 @@ export function createApp(db) {
     }
 
     try {
-      const result = processWebhookPush(db, req.body);
+      const result = await runWebhookAction();
       res.json(result);
     } catch (err) {
       res.status(400).json({ error: err.message });
@@ -1154,7 +1170,83 @@ export function createApp(db) {
     const apiKeys = db
       .prepare('SELECT id, name, system_name, key_prefix, is_active, last_used_at, created_at, revoked_at FROM api_keys ORDER BY id DESC')
       .all();
-    res.json({ sources, syncSources, logs, runs, mappings, apiKeys });
+    const serviceAccount = getServiceAccountStatus();
+    res.json({ sources, syncSources, logs, runs, mappings, apiKeys, serviceAccount });
+  });
+
+  // --- GOOGLE SERVICE ACCOUNT (Private Sheets API v4) ---
+  app.get('/api/sync/google-service-account', requireAuth, requireAdmin, (req, res) => {
+    res.json({ status: getServiceAccountStatus() });
+  });
+
+  app.post('/api/sync/google-service-account', requireAuth, requireAdmin, (req, res) => {
+    const { jsonContent, base64 } = req.body || {};
+    const raw = jsonContent !== undefined ? jsonContent : base64;
+    if (!raw) {
+      return res.status(400).json({ error: 'Vui lòng cung cấp nội dung file JSON của Google Service Account.' });
+    }
+    try {
+      const status = saveServiceAccountCredentialsFile(raw);
+      writeAudit(req, 'configure', 'google_service_account', status.clientEmail, null, {
+        projectId: status.projectId,
+        clientEmail: status.clientEmail,
+      });
+      res.json({ ok: true, status });
+    } catch (err) {
+      res.status(400).json({ error: err.message });
+    }
+  });
+
+  app.post('/api/sync/google-service-account/test', requireAuth, requireAdmin, async (req, res) => {
+    const creds = loadServiceAccountCredentials();
+    if (!creds) {
+      return res.status(400).json({
+        error: 'Chưa cấu hình Google Service Account JSON. Hãy tải lên hoặc dán file JSON trước khi kiểm tra.',
+      });
+    }
+    const sources = db.prepare('SELECT * FROM sheet_sources ORDER BY id ASC').all();
+    const checks = [];
+    for (const src of sources) {
+      try {
+        const info = await verifySheetAccessWithServiceAccount(src.spreadsheet_id, creds);
+        db.prepare('UPDATE sheet_sources SET auth_mode = ? WHERE spreadsheet_id = ?').run('service_account', src.spreadsheet_id);
+        db.prepare("UPDATE sync_sources SET auth_mode = ?, updated_at = datetime('now') WHERE source_key = ?").run(
+          'service_account',
+          src.spreadsheet_id
+        );
+        checks.push({
+          spreadsheetId: src.spreadsheet_id,
+          name: src.name,
+          ok: true,
+          title: info.title,
+          tabCount: info.tabNames.length,
+          tabNames: info.tabNames,
+        });
+      } catch (err) {
+        checks.push({
+          spreadsheetId: src.spreadsheet_id,
+          name: src.name,
+          ok: false,
+          status: err.status || 0,
+          error:
+            err.status === 403 || err.status === 404
+              ? `Chưa chia sẻ quyền Xem cho ${creds.client_email} (HTTP ${err.status})`
+              : err.message,
+        });
+      }
+    }
+    res.json({
+      ok: checks.every((c) => c.ok),
+      clientEmail: creds.client_email,
+      projectId: creds.project_id,
+      checks,
+    });
+  });
+
+  app.delete('/api/sync/google-service-account', requireAuth, requireAdmin, (req, res) => {
+    const result = deleteServiceAccountCredentialsFile();
+    writeAudit(req, 'delete', 'google_service_account', 'default', null, result);
+    res.json({ ok: true, ...result, status: getServiceAccountStatus() });
   });
 
   app.post('/api/sync/sheets', requireAuth, requireAdmin, async (req, res) => {

@@ -24,10 +24,11 @@ x-api-key: qns_xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx
 Idempotency-Key: order-QNS-NEW-001-20261219
 ```
 
-### Các `type` được hỗ trợ (11 loại)
+### Các `type` được hỗ trợ (12 loại)
 
 | `type` | Trường bắt buộc trong `data` | Ghi chú |
 | --- | --- | --- |
+| `trigger_sync` | `spreadsheet_id` (tùy chọn) | Tín hiệu real-time: server lập tức kéo dữ liệu mới nhất từ Google Sheet riêng tư qua Service Account API v4 |
 | `order` | `order_code` | Tự động cập nhật khách hàng (`customers`) |
 | `order_items` | `order_code`, `product_name` | Nhận 1 object hoặc mảng `data` / `data.items` |
 | `product` | `id` hoặc `slug` | Cập nhật giá, tồn kho, trạng thái |
@@ -96,6 +97,46 @@ function onEditOrderPush(e) {
       'Idempotency-Key': 'sheet-' + orderCode + '-' + Date.now()
     },
     payload: JSON.stringify(payload),
+    muteHttpExceptions: true
+  });
+}
+```
+
+---
+
+## 2.1. Kết nối Google Sheet ở chế độ Giới hạn người truy cập (Private / Restricted)
+
+Khi chuyển 2 Google Sheet sang chế độ **Giới hạn người truy cập**, link export công khai và API Key thông thường sẽ bị Google trả lỗi `401/403`. Hệ thống sử dụng **2 lớp phối hợp** để nhận tín hiệu và cập nhật dữ liệu 1 chiều hoàn toàn tự động:
+
+1. **Google Service Account (API v4 — Đọc dữ liệu bảo mật):**
+   - Bật **Google Sheets API** trong Google Cloud Console, tạo **Service Account** và tải file JSON Key.
+   - Nạp file JSON vào **Hệ thống → Nguồn và đồng bộ** (hoặc lưu tại `secrets/google-service-account.json` / biến môi trường `GOOGLE_SERVICE_ACCOUNT_JSON`).
+   - Trên cả 2 Google Sheet: bấm **Chia sẻ (Share)** → thêm email của Service Account với quyền **Người xem (Viewer)** → bật chế độ **Bị hạn chế (Restricted)**.
+
+2. **Google Apps Script Trigger (`trigger_sync` — Bắn tín hiệu tức thì về Website):**
+   - Dán đoạn script sau vào **Tiện ích mở rộng → Apps Script** của **cả 2 Google Sheet**, sau đó tạo Trigger `On edit` / `On form submit` / `On change` gọi hàm `notifyQnsWebsite`:
+
+```javascript
+const QNS_WEBHOOK_URL = 'https://quannguyens.id.vn/api/sync/webhook';
+const QNS_API_KEY = 'DAN_KHOA_API_CUA_BAN_VAO_DAY';
+
+function notifyQnsWebsite(e) {
+  const ss = SpreadsheetApp.getActiveSpreadsheet();
+  const sheetName = e && e.range ? e.range.getSheet().getName() : '';
+
+  UrlFetchApp.fetch(QNS_WEBHOOK_URL, {
+    method: 'post',
+    contentType: 'application/json',
+    headers: {
+      'x-api-key': QNS_API_KEY
+    },
+    payload: JSON.stringify({
+      type: 'trigger_sync',
+      data: {
+        spreadsheet_id: ss.getId(),
+        sheet_name: sheetName
+      }
+    }),
     muteHttpExceptions: true
   });
 }

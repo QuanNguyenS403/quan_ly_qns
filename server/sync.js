@@ -10,6 +10,10 @@ import {
   parseStockDetailToVariants,
 } from './migrations.js';
 import { findTabMapping, resolveFieldFromRow, analyzeTabCoverage } from './sheetMapping.js';
+import {
+  loadServiceAccountCredentials,
+  fetchSpreadsheetTabsWithServiceAccount,
+} from './googleSheetsAuth.js';
 
 export const syncEvents = new EventEmitter();
 
@@ -1207,8 +1211,8 @@ export function extractMasterSheetData(db) {
   };
 }
 
-async function fetchViaHtmlviewAndGviz(spreadsheetId) {
-  const htmlRes = await fetch(`https://docs.google.com/spreadsheets/d/${spreadsheetId}/htmlview`, {
+async function fetchViaHtmlviewAndGviz(spreadsheetId, fetchFn = fetch) {
+  const htmlRes = await fetchFn(`https://docs.google.com/spreadsheets/d/${spreadsheetId}/htmlview`, {
     headers: { 'User-Agent': 'QNS-Dashboard-Sync/1.0' },
     redirect: 'follow',
   });
@@ -1225,7 +1229,7 @@ async function fetchViaHtmlviewAndGviz(spreadsheetId) {
 
   const tabs = [];
   for (const def of tabDefs) {
-    const csvRes = await fetch(
+    const csvRes = await fetchFn(
       `https://docs.google.com/spreadsheets/d/${spreadsheetId}/gviz/tq?tqx=out:csv&gid=${def.gid}`,
       { headers: { 'User-Agent': 'QNS-Dashboard-Sync/1.0' }, redirect: 'follow' }
     );
@@ -1237,6 +1241,31 @@ async function fetchViaHtmlviewAndGviz(spreadsheetId) {
     tabs.push({ sheetName: def.name, aoa });
   }
   return tabs;
+}
+
+function updateSourceAuthMode(db, sourceId, authMode) {
+  db.prepare('UPDATE sheet_sources SET auth_mode = ? WHERE spreadsheet_id = ?').run(authMode, sourceId);
+  db.prepare('UPDATE sync_sources SET auth_mode = ?, updated_at = datetime(\'now\') WHERE source_key = ?').run(
+    authMode,
+    sourceId
+  );
+}
+
+function recordSyncFailure(db, sourceId, triggerType, statusLabel, msg) {
+  db.prepare(`
+    UPDATE sheet_sources SET last_synced_at = datetime('now'), last_status = ?, last_message = ? WHERE spreadsheet_id = ?
+  `).run(statusLabel, msg, sourceId);
+  db.prepare(`
+    UPDATE sync_sources SET last_synced_at = datetime('now'), last_status = ?, last_message = ?, updated_at = datetime('now') WHERE source_key = ?
+  `).run(statusLabel, msg, sourceId);
+  db.prepare(`
+    INSERT INTO sync_runs (source_key, trigger_type, status, error_count, details, finished_at)
+    VALUES (?, ?, 'error', 1, ?, datetime('now'))
+  `).run(sourceId, triggerType, msg);
+  db.prepare(`
+    INSERT INTO sync_logs (source_type, target, status, details, records_affected)
+    VALUES ('google_sheets', ?, 'error', ?, 0)
+  `).run(sourceId, msg);
 }
 
 function recordSyncSuccess(db, sourceId, sourceType, summaryPrefix, ingestResult) {
@@ -1276,10 +1305,43 @@ function recordSyncSuccess(db, sourceId, sourceType, summaryPrefix, ingestResult
   };
 }
 
-export async function syncGoogleSheetSource(db, source, triggerType = 'manual') {
+export async function syncGoogleSheetSource(db, source, triggerType = 'manual', options = {}) {
+  const fetchFn = options.fetchFn || fetch;
+  const creds = options.credentials !== undefined ? options.credentials : loadServiceAccountCredentials();
+  let serviceAccountDeniedMsg = '';
+
+  // 1. Preferred for Private/Restricted Google Sheets: Service Account (OAuth2 JWT -> Google Sheets API v4)
+  if (creds) {
+    try {
+      const apiData = await fetchSpreadsheetTabsWithServiceAccount(source.spreadsheet_id, creds, { fetchFn });
+      updateSourceAuthMode(db, source.spreadsheet_id, 'service_account');
+      const ingestRes = ingestTabsAoa(db, source.spreadsheet_id, apiData.tabs, triggerType);
+      return recordSyncSuccess(
+        db,
+        source.spreadsheet_id,
+        'google_sheets_service_account',
+        'Đã đồng bộ (Service Account API v4)',
+        ingestRes
+      );
+    } catch (saErr) {
+      const status = saErr?.status || 0;
+      if (status === 403 || status === 404) {
+        serviceAccountDeniedMsg = `HTTP ${status}: Tài khoản dịch vụ (${creds.client_email}) chưa được cấp quyền Xem trên Google Sheet này. Mở Google Sheet -> Chia sẻ -> thêm ${creds.client_email} với quyền Người xem (Viewer).`;
+      } else {
+        serviceAccountDeniedMsg = `Lỗi Service Account API v4: ${saErr?.message || 'Không thể kết nối'}`;
+      }
+      if (options.allowPublicFallback === false) {
+        const statusLabel = status === 401 || status === 403 ? 'unauthorized' : 'error';
+        recordSyncFailure(db, source.spreadsheet_id, triggerType, statusLabel, serviceAccountDeniedMsg);
+        return { ok: false, spreadsheetId: source.spreadsheet_id, status: statusLabel, message: serviceAccountDeniedMsg };
+      }
+    }
+  }
+
+  // 2. Fallback for Public Sheets (or transition period before Sheet is restricted)
   const exportUrl = `https://docs.google.com/spreadsheets/d/${source.spreadsheet_id}/export?format=xlsx`;
   try {
-    const res = await fetch(exportUrl, {
+    const res = await fetchFn(exportUrl, {
       headers: { 'User-Agent': 'QNS-Dashboard-Sync/1.0' },
       redirect: 'follow',
     });
@@ -1288,7 +1350,7 @@ export async function syncGoogleSheetSource(db, source, triggerType = 'manual') 
       const apiKey = process.env.GOOGLE_SHEETS_API_KEY;
       if ((res.status === 401 || res.status === 403) && apiKey) {
         const apiUrl = `https://sheets.googleapis.com/v4/spreadsheets/${source.spreadsheet_id}?includeGridData=true&key=${encodeURIComponent(apiKey)}`;
-        const apiRes = await fetch(apiUrl, { headers: { 'User-Agent': 'QNS-Dashboard-Sync/1.0' } });
+        const apiRes = await fetchFn(apiUrl, { headers: { 'User-Agent': 'QNS-Dashboard-Sync/1.0' } });
         if (apiRes.ok) {
           const json = await apiRes.json();
           const tabs = (json.sheets || []).map((s) => {
@@ -1297,64 +1359,85 @@ export async function syncGoogleSheetSource(db, source, triggerType = 'manual') 
             return { sheetName: s.properties?.title || 'Sheet', aoa };
           });
           const ingestRes = ingestTabsAoa(db, source.spreadsheet_id, tabs, triggerType);
-          return recordSyncSuccess(db, source.spreadsheet_id, 'google_sheets_api', 'Đã đồng bộ (API v4)', ingestRes);
+          return recordSyncSuccess(db, source.spreadsheet_id, 'google_sheets_api', 'Đã đồng bộ (API v4 Key)', ingestRes);
         }
       }
 
-      const gvizTabs = await fetchViaHtmlviewAndGviz(source.spreadsheet_id);
+      const gvizTabs = await fetchViaHtmlviewAndGviz(source.spreadsheet_id, fetchFn);
       if (gvizTabs && gvizTabs.length > 0) {
         const ingestRes = ingestTabsAoa(db, source.spreadsheet_id, gvizTabs, triggerType);
-        return recordSyncSuccess(db, source.spreadsheet_id, 'google_sheets_gviz', 'Đã đồng bộ (GViz)', ingestRes);
+        const prefix = serviceAccountDeniedMsg
+          ? `Đã đồng bộ (GViz - Lưu ý: ${serviceAccountDeniedMsg})`
+          : 'Đã đồng bộ (GViz)';
+        return recordSyncSuccess(db, source.spreadsheet_id, 'google_sheets_gviz', prefix, ingestRes);
       }
 
       const statusLabel = res.status === 401 || res.status === 403 ? 'unauthorized' : 'error';
       const msg =
-        res.status === 401 || res.status === 403
-          ? `HTTP ${res.status}: Google Sheet đang ở chế độ riêng tư. Hãy bật "Bất kỳ ai có đường liên kết đều có thể xem" hoặc tải file .xlsx lên ở mục Hệ thống.`
-          : `HTTP ${res.status} ${res.statusText}`;
+        serviceAccountDeniedMsg ||
+        (res.status === 401 || res.status === 403
+          ? `HTTP ${res.status}: Google Sheet đang ở chế độ giới hạn người truy cập. Hãy cấu hình Google Service Account JSON ở mục Hệ thống → Nguồn và đồng bộ và chia sẻ quyền Xem cho email tài khoản dịch vụ.`
+          : `HTTP ${res.status} ${res.statusText}`);
 
-      db.prepare(`
-        UPDATE sheet_sources SET last_synced_at = datetime('now'), last_status = ?, last_message = ? WHERE spreadsheet_id = ?
-      `).run(statusLabel, msg, source.spreadsheet_id);
-      db.prepare(`
-        UPDATE sync_sources SET last_synced_at = datetime('now'), last_status = ?, last_message = ?, updated_at = datetime('now') WHERE source_key = ?
-      `).run(statusLabel, msg, source.spreadsheet_id);
-      db.prepare(`
-        INSERT INTO sync_runs (source_key, trigger_type, status, error_count, details, finished_at)
-        VALUES (?, ?, 'error', 1, ?, datetime('now'))
-      `).run(source.spreadsheet_id, triggerType, msg);
-      db.prepare(`
-        INSERT INTO sync_logs (source_type, target, status, details, records_affected)
-        VALUES ('google_sheets', ?, 'error', ?, 0)
-      `).run(source.spreadsheet_id, msg);
-
+      recordSyncFailure(db, source.spreadsheet_id, triggerType, statusLabel, msg);
       return { ok: false, spreadsheetId: source.spreadsheet_id, status: statusLabel, message: msg };
     }
 
     const buffer = Buffer.from(await res.arrayBuffer());
     const ingestRes = ingestWorkbookBuffer(db, source.spreadsheet_id, buffer, triggerType);
-    return recordSyncSuccess(db, source.spreadsheet_id, 'google_sheets', 'Đã đồng bộ', ingestRes);
+    const prefix = serviceAccountDeniedMsg
+      ? `Đã đồng bộ (Public Export - Lưu ý: ${serviceAccountDeniedMsg})`
+      : 'Đã đồng bộ';
+    return recordSyncSuccess(db, source.spreadsheet_id, 'google_sheets', prefix, ingestRes);
   } catch (err) {
-    const msg = err?.message || 'Lỗi kết nối Google Sheets';
-    db.prepare(`UPDATE sheet_sources SET last_synced_at = datetime('now'), last_status = 'error', last_message = ? WHERE spreadsheet_id = ?`).run(
-      msg,
-      source.spreadsheet_id
-    );
-    db.prepare(`UPDATE sync_sources SET last_synced_at = datetime('now'), last_status = 'error', last_message = ?, updated_at = datetime('now') WHERE source_key = ?`).run(
-      msg,
-      source.spreadsheet_id
-    );
-    db.prepare(`INSERT INTO sync_runs (source_key, trigger_type, status, error_count, details, finished_at) VALUES (?, ?, 'error', 1, ?, datetime('now'))`).run(
-      source.spreadsheet_id,
-      triggerType,
-      msg
-    );
-    db.prepare(`INSERT INTO sync_logs (source_type, target, status, details, records_affected) VALUES ('google_sheets', ?, 'error', ?, 0)`).run(
-      source.spreadsheet_id,
-      msg
-    );
+    const msg = serviceAccountDeniedMsg || err?.message || 'Lỗi kết nối Google Sheets';
+    recordSyncFailure(db, source.spreadsheet_id, triggerType, 'error', msg);
     return { ok: false, spreadsheetId: source.spreadsheet_id, status: 'error', message: msg };
   }
+}
+
+const inFlightSignalSyncs = new Map();
+
+export async function triggerSheetSignalSync(db, payload = {}, options = {}) {
+  const data = payload?.data && typeof payload.data === 'object' ? payload.data : {};
+  const rawId = String(data.spreadsheet_id || data.spreadsheetId || '').trim();
+  const alias = String(data.sheet_alias || data.alias || '').trim().toLowerCase();
+
+  let targetId = rawId;
+  if (!targetId && alias === 'main') {
+    targetId = process.env.SHEET_ID_MAIN || '1TnpncVKRa66Rjb_IFq_-W5yAWS-Lyvb8sQYBjHQCJec';
+  } else if (!targetId && (alias === 'operations' || alias === 'ops')) {
+    targetId = process.env.SHEET_ID_OPERATIONS || '1nHKbTYU2woXvBaf5m5B7w4N4DO7MLACp0gyb32BQyPg';
+  }
+
+  const sources = targetId
+    ? db.prepare('SELECT * FROM sheet_sources WHERE spreadsheet_id = ?').all(targetId)
+    : db.prepare('SELECT * FROM sheet_sources WHERE auto_sync_enabled = 1').all();
+
+  if (sources.length === 0) {
+    throw new Error(targetId ? `Không tìm thấy nguồn Google Sheet: ${targetId}` : 'Không có nguồn Google Sheet nào được bật.');
+  }
+
+  const results = [];
+  for (const src of sources) {
+    const key = src.spreadsheet_id;
+    let promise = inFlightSignalSyncs.get(key);
+    if (!promise) {
+      promise = syncGoogleSheetSource(db, src, 'webhook_signal', options).finally(() => {
+        inFlightSignalSyncs.delete(key);
+      });
+      inFlightSignalSyncs.set(key, promise);
+    }
+    results.push(await promise);
+  }
+
+  emitSyncEvent({ kind: 'webhook_signal', spreadsheetId: targetId || 'all', results });
+  return {
+    ok: results.every((r) => r.ok),
+    type: 'trigger_sync',
+    sheetName: data.sheet_name || data.sheetName || null,
+    results,
+  };
 }
 
 export async function syncWebsiteSitemap(db, triggerType = 'manual') {

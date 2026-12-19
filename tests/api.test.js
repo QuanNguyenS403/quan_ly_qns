@@ -4,11 +4,19 @@ import http from 'node:http';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
+import crypto from 'node:crypto';
 import * as XLSX from 'xlsx';
 import { DatabaseSync } from 'node:sqlite';
 import { createDatabase } from '../server/db.js';
 import { createApp } from '../server/app.js';
-import { ingestWorkbookBuffer, ingestTabsAoa } from '../server/sync.js';
+import { ingestWorkbookBuffer, ingestTabsAoa, syncGoogleSheetSource } from '../server/sync.js';
+import {
+  parseServiceAccountJson,
+  createServiceAccountJwtAssertion,
+  clearServiceAccountTokenCache,
+  saveServiceAccountCredentialsFile,
+  deleteServiceAccountCredentialsFile,
+} from '../server/googleSheetsAuth.js';
 import { getOrderStatusLabel, getPaymentStatusLabel, getTaskStatusLabel, getPriorityLabel } from '../shared/labels.js';
 
 const TEST_ADMIN_EMAIL = 'admin-ci@example.test';
@@ -1022,5 +1030,196 @@ test('Stage 5: Security hardening - missing env refuses init, login rate limit, 
     assert.ok(healthRaw.headers.get('content-security-policy'));
   } finally {
     server.close();
+  }
+});
+
+test('Google Service Account API v4: RS256 JWT, private sheet sync, 403 guidance, admin config API & trigger_sync webhook', async () => {
+  const { privateKey, publicKey } = crypto.generateKeyPairSync('rsa', {
+    modulusLength: 2048,
+    publicKeyEncoding: { type: 'spki', format: 'pem' },
+    privateKeyEncoding: { type: 'pkcs8', format: 'pem' },
+  });
+
+  const sampleSaJson = JSON.stringify({
+    type: 'service_account',
+    project_id: 'qns-private-sheets-test',
+    private_key_id: 'key-id-123',
+    private_key: privateKey,
+    client_email: 'qns-sync@qns-private-sheets-test.iam.gserviceaccount.com',
+    client_id: '1234567890',
+    token_uri: 'https://oauth2.googleapis.com/token',
+  });
+
+  // 1. Parse + RS256 JWT signature verification
+  const parsed = parseServiceAccountJson(sampleSaJson);
+  assert.equal(parsed.client_email, 'qns-sync@qns-private-sheets-test.iam.gserviceaccount.com');
+  const jwt = createServiceAccountJwtAssertion(parsed);
+  const parts = jwt.split('.');
+  assert.equal(parts.length, 3);
+  const verifier = crypto.createVerify('RSA-SHA256');
+  verifier.update(`${parts[0]}.${parts[1]}`);
+  assert.equal(verifier.verify(publicKey, parts[2], 'base64url'), true);
+
+  // 2. Sync private sheet via mocked Google Sheets API v4
+  clearServiceAccountTokenCache();
+  const db = createDatabase(':memory:');
+  const fakeFetch = async (url, init = {}) => {
+    if (String(url).startsWith('https://oauth2.googleapis.com/token')) {
+      return new Response(JSON.stringify({ access_token: 'mock-sa-token-1', expires_in: 3600 }), {
+        status: 200,
+        headers: { 'Content-Type': 'application/json' },
+      });
+    }
+    if (String(url).includes('/v4/spreadsheets/1nHKbTYU2woXvBaf5m5B7w4N4DO7MLACp0gyb32BQyPg')) {
+      assert.equal(init.headers?.Authorization, 'Bearer mock-sa-token-1');
+      return new Response(
+        JSON.stringify({
+          properties: { title: 'QNS Operations' },
+          sheets: [
+            {
+              properties: { title: 'Chi Tiết SP Pyjama' },
+              data: [
+                {
+                  rowData: [
+                    { values: [{ formattedValue: 'Mã SP' }, { formattedValue: 'Tên Bộ Pyjama' }, { formattedValue: 'Giá Bán (VNĐ)' }] },
+                    { values: [{ effectiveValue: { stringValue: 'feliz-set' } }, { effectiveValue: { stringValue: 'FELIZ SET' } }, { effectiveValue: { numberValue: 698000 } }] },
+                  ],
+                },
+              ],
+            },
+            {
+              properties: { title: 'Đơn Hàng' },
+              data: [
+                {
+                  rowData: [
+                    { values: [{ formattedValue: 'Mã Đơn' }, { formattedValue: 'Ngày Đặt' }, { formattedValue: 'Tên Khách' }, { formattedValue: 'Tổng Cộng' }, { formattedValue: 'Trạng Thái ĐH' }, { formattedValue: 'Trạng Thái TT' }] },
+                    { values: [{ effectiveValue: { stringValue: 'QNS-PRIV-01' } }, { effectiveValue: { numberValue: 46362 } }, { effectiveValue: { stringValue: 'Khách Riêng Tư' } }, { effectiveValue: { numberValue: 698000 } }, { effectiveValue: { stringValue: 'CONFIRMED' } }, { effectiveValue: { stringValue: 'PAID' } }] },
+                  ],
+                },
+              ],
+            },
+          ],
+        }),
+        { status: 200, headers: { 'Content-Type': 'application/json' } }
+      );
+    }
+    return new Response(JSON.stringify({ error: { message: 'The caller does not have permission' } }), {
+      status: 403,
+      headers: { 'Content-Type': 'application/json' },
+    });
+  };
+
+  const opsSrc = db.prepare("SELECT * FROM sheet_sources WHERE spreadsheet_id = '1nHKbTYU2woXvBaf5m5B7w4N4DO7MLACp0gyb32BQyPg'").get();
+  const okSync = await syncGoogleSheetSource(db, opsSrc, 'manual', {
+    credentials: parsed,
+    fetchFn: fakeFetch,
+    allowPublicFallback: false,
+  });
+  assert.equal(okSync.ok, true);
+  assert.equal(okSync.recordsAffected, 2);
+  const updatedSrc = db.prepare("SELECT auth_mode, last_status FROM sheet_sources WHERE spreadsheet_id = '1nHKbTYU2woXvBaf5m5B7w4N4DO7MLACp0gyb32BQyPg'").get();
+  assert.equal(updatedSrc.auth_mode, 'service_account');
+  assert.equal(updatedSrc.last_status, 'success');
+  const privOrder = db.prepare("SELECT * FROM orders WHERE order_code = 'QNS-PRIV-01'").get();
+  assert.equal(privOrder.customer_name, 'Khách Riêng Tư');
+  assert.equal(privOrder.order_date, '2026-12-06');
+
+  // 3. 403 permission error returns exact client_email guidance
+  const mainSrc = db.prepare("SELECT * FROM sheet_sources WHERE spreadsheet_id = '1TnpncVKRa66Rjb_IFq_-W5yAWS-Lyvb8sQYBjHQCJec'").get();
+  const deniedSync = await syncGoogleSheetSource(db, mainSrc, 'manual', {
+    credentials: parsed,
+    fetchFn: fakeFetch,
+    allowPublicFallback: false,
+  });
+  assert.equal(deniedSync.ok, false);
+  assert.equal(deniedSync.status, 'unauthorized');
+  assert.ok(deniedSync.message.includes(parsed.client_email));
+
+  // 4. Admin config endpoints + never leak private_key + RBAC + trigger_sync webhook auth
+  const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'qns-sa-test-'));
+  const prevKeyPath = process.env.GOOGLE_SERVICE_ACCOUNT_KEY_PATH;
+  process.env.GOOGLE_SERVICE_ACCOUNT_KEY_PATH = path.join(tmpDir, 'sa.json');
+  const { server, baseUrl } = await startTestServer();
+  try {
+    const login = await req(baseUrl, '/api/auth/login', {
+      method: 'POST',
+      body: { email: TEST_ADMIN_EMAIL, password: TEST_ADMIN_PASSWORD },
+    });
+    const adminCookie = login.setCookie.split(';')[0];
+
+    // Unauthenticated blocked
+    assert.equal((await req(baseUrl, '/api/sync/google-service-account')).status, 401);
+
+    // Save SA JSON via admin API
+    const saveRes = await req(baseUrl, '/api/sync/google-service-account', {
+      method: 'POST',
+      cookie: adminCookie,
+      body: { jsonContent: sampleSaJson },
+    });
+    assert.equal(saveRes.status, 200);
+    assert.equal(saveRes.data.status.configured, true);
+    assert.equal(saveRes.data.status.clientEmail, parsed.client_email);
+    assert.equal(JSON.stringify(saveRes.data).includes('BEGIN PRIVATE KEY'), false);
+
+    // GET never returns private_key
+    const getRes = await req(baseUrl, '/api/sync/google-service-account', { cookie: adminCookie });
+    assert.equal(getRes.status, 200);
+    assert.equal(getRes.data.status.configured, true);
+    assert.equal(JSON.stringify(getRes.data).includes('BEGIN PRIVATE KEY'), false);
+
+    // Invalid JSON rejected
+    const badRes = await req(baseUrl, '/api/sync/google-service-account', {
+      method: 'POST',
+      cookie: adminCookie,
+      body: { jsonContent: '{"type":"not_sa"}' },
+    });
+    assert.equal(badRes.status, 400);
+
+    // Staff blocked (403)
+    await req(baseUrl, '/api/users', {
+      method: 'POST',
+      cookie: adminCookie,
+      body: { email: 'staff-sa@example.test', name: 'Staff SA', role: 'staff', password: 'StaffStrongPassword123' },
+    });
+    const staffLogin = await req(baseUrl, '/api/auth/login', {
+      method: 'POST',
+      body: { email: 'staff-sa@example.test', password: 'StaffStrongPassword123' },
+    });
+    const staffCookie = staffLogin.setCookie.split(';')[0];
+    assert.equal((await req(baseUrl, '/api/sync/google-service-account', { cookie: staffCookie })).status, 403);
+
+    // trigger_sync webhook requires valid x-api-key and validates spreadsheet_id
+    const keyRes = await req(baseUrl, '/api/api-keys', {
+      method: 'POST',
+      cookie: adminCookie,
+      body: { name: 'Apps Script Signal', system_name: 'apps_script' },
+    });
+    const whKey = keyRes.data.rawKey;
+    const unauthSig = await req(baseUrl, '/api/sync/webhook', {
+      method: 'POST',
+      body: { type: 'trigger_sync', data: { spreadsheet_id: '1nHKbTYU2woXvBaf5m5B7w4N4DO7MLACp0gyb32BQyPg' } },
+    });
+    assert.equal(unauthSig.status, 401);
+
+    const badSheetSig = await req(baseUrl, '/api/sync/webhook', {
+      method: 'POST',
+      headers: { 'x-api-key': whKey },
+      body: { type: 'trigger_sync', data: { spreadsheet_id: 'non-existent-sheet-id' } },
+    });
+    assert.equal(badSheetSig.status, 400);
+
+    // Delete SA file via admin API
+    const delRes = await req(baseUrl, '/api/sync/google-service-account', {
+      method: 'DELETE',
+      cookie: adminCookie,
+    });
+    assert.equal(delRes.status, 200);
+    assert.equal(delRes.data.status.configured, false);
+  } finally {
+    server.close();
+    deleteServiceAccountCredentialsFile({ keyPath: path.join(tmpDir, 'sa.json') });
+    fs.rmSync(tmpDir, { recursive: true, force: true });
+    if (prevKeyPath === undefined) delete process.env.GOOGLE_SERVICE_ACCOUNT_KEY_PATH;
+    else process.env.GOOGLE_SERVICE_ACCOUNT_KEY_PATH = prevKeyPath;
   }
 });

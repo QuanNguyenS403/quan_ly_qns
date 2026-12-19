@@ -2,8 +2,11 @@ node_modules/
 dist/
 .env
 cloudflared-config.yml
+secrets/
+*-service-account*.json
 data/*.db
 data/*.db-shm
 data/*.db-wal
+data/backups/
 *.log
 .DS_Store
